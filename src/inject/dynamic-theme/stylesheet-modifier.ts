@@ -1,9 +1,8 @@
 import type {Theme} from '../../definitions';
 import {isChromium} from '../../utils/platform';
-import {getHashCode} from '../../utils/text';
 import {createAsyncTasksQueue} from '../../utils/throttle';
 
-import {iterateCSSRules, iterateCSSDeclarations, isMediaRule, isLayerRule, isStyleRule} from './css-rules';
+import {iterateCSSRules, iterateCSSDeclarations, isMediaRule, isLayerRule, isContainerRule, isStyleRule} from './css-rules';
 import {themeCacheKeys} from './modify-colors';
 import type {ModifiableCSSDeclaration, ModifiableCSSRule} from './modify-css';
 import {getModifiableCSSDeclaration} from './modify-css';
@@ -46,19 +45,41 @@ export interface CSSBuilder {
 export function createStyleSheetModifier(): StyleSheetModifier {
     let renderId = 0;
 
-    function getStyleRuleHash(rule: CSSStyleRule) {
-        let cssText = rule.cssText;
-        if (isMediaRule(rule.parentRule)) {
-            cssText = `${rule.parentRule.media.mediaText} { ${cssText} }`;
+    let cssTextCounter = 0;
+    const cssTextIds = new Map<string, string>();
+
+    function getCSSTextKey(cssText: string) {
+        const existing = cssTextIds.get(cssText);
+        if (existing !== undefined) {
+            return existing;
         }
-        if (isLayerRule(rule.parentRule)) {
-            cssText = `${rule.parentRule.name} { ${cssText} }`;
-        }
-        return getHashCode(cssText);
+        let n = ++cssTextCounter;
+        let key = '';
+        do {
+            key = String.fromCharCode(n & 0xFFFF) + key;
+            n >>>= 16;
+        } while (n > 0);
+        cssTextIds.set(cssText, key);
+        return key;
     }
 
-    const rulesTextCache = new Set<number>();
-    const rulesModCache = new Map<number, ModifiableCSSRule>();
+    function getStyleRuleKey(rule: CSSStyleRule) {
+        let key = getCSSTextKey(rule.cssText);
+        if (isMediaRule(rule.parentRule)) {
+            key = `${getCSSTextKey(rule.parentRule.media.mediaText)}{${key}}`;
+        }
+        if (isLayerRule(rule.parentRule)) {
+            key = `${getCSSTextKey(rule.parentRule.name)}{${key}}`;
+        }
+        if (isContainerRule(rule.parentRule)) {
+            const {containerName, containerQuery} = rule.parentRule;
+            key = `${getCSSTextKey(`${containerName} ${containerQuery}`)}{${key}}`;
+        }
+        return key;
+    }
+
+    const rulesTextCache = new Set<string>();
+    const rulesModCache = new Map<string, ModifiableCSSRule>();
     const varTypeChangeCleaners = new Set<() => void>();
     let prevFilterKey: string | null = null;
     let hasNonLoadedLink = false;
@@ -82,19 +103,19 @@ export function createStyleSheetModifier(): StyleSheetModifier {
 
         const modRules: ModifiableCSSRule[] = [];
         iterateCSSRules(rules, (rule) => {
-            const hash = getStyleRuleHash(rule);
+            const key = getStyleRuleKey(rule);
             let textDiffersFromPrev = false;
 
-            notFoundCacheKeys.delete(hash);
-            if (!rulesTextCache.has(hash)) {
-                rulesTextCache.add(hash);
+            notFoundCacheKeys.delete(key);
+            if (!rulesTextCache.has(key)) {
+                rulesTextCache.add(key);
                 textDiffersFromPrev = true;
             }
 
             if (textDiffersFromPrev) {
                 rulesChanged = true;
             } else {
-                modRules.push(rulesModCache.get(hash)!);
+                modRules.push(rulesModCache.get(key)!);
                 return;
             }
 
@@ -117,7 +138,7 @@ export function createStyleSheetModifier(): StyleSheetModifier {
                 modRule = {selector: rule.selectorText, declarations: modDecs, parentRule};
                 modRules.push(modRule);
             }
-            rulesModCache.set(hash, modRule!);
+            rulesModCache.set(key, modRule!);
         }, () => {
             hasNonLoadedLink = true;
         });
@@ -251,7 +272,7 @@ export function createStyleSheetModifier(): StyleSheetModifier {
                 const initialIndex = readyDeclarations.length;
                 let oldDecs: ReadyDeclaration[] = [];
                 if (varDecs.length === 0) {
-                    const tempDec = {property, value: sourceValue, important, sourceValue, varKey};
+                    const tempDec = {property: `--darkreader-placeholder-${varKey}`, value: 'none', important: false, sourceValue, varKey};
                     readyDeclarations.push(tempDec);
                     oldDecs = [tempDec];
                 }
@@ -317,6 +338,13 @@ export function createStyleSheetModifier(): StyleSheetModifier {
                     const {name} = rule;
                     const index = parent.cssRules.length;
                     parent.insertRule(`@layer ${name} {}`, index);
+                    return parent.cssRules[index] as CSSBuilder;
+                }
+                if (isContainerRule(rule)) {
+                    const {containerName, containerQuery} = rule;
+                    const index = parent.cssRules.length;
+                    const query = containerName ? `${containerName} ${containerQuery}` : containerQuery;
+                    parent.insertRule(`@container ${query} {}`, index);
                     return parent.cssRules[index] as CSSBuilder;
                 }
                 return parent;

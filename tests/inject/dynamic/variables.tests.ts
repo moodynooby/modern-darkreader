@@ -204,6 +204,23 @@ describe('CSS VARIABLES OVERRIDE', () => {
         expect(getComputedStyle(container.querySelector('h1')!).backgroundColor).toBe('rgb(204, 0, 0)');
     });
 
+    it('should update background variable when it resolves later', async () => {
+        container.innerHTML = multiline(
+            '<style>',
+            '    h1 {',
+            '        background: var(--bg, white);',
+            '    }',
+            '</style>',
+            '<h1>Background with lately defined variable</h1>',
+        );
+        createOrUpdateDynamicTheme(theme, null, false);
+        const style = document.createElement('style');
+        style.textContent = ':root { --bg: red; }';
+        container.append(style);
+        await timeout(0);
+        expect(getComputedStyle(container.querySelector('h1')!).backgroundColor).toBe('rgb(204, 0, 0)');
+    });
+
     it('should handle multi-type vars with deep color refs', () => {
         container.innerHTML = multiline(
             '<style>',
@@ -221,6 +238,28 @@ describe('CSS VARIABLES OVERRIDE', () => {
         createOrUpdateDynamicTheme(theme, null, false);
         expect(getComputedStyle(container.querySelector('h1')!).backgroundColor).toBe('rgb(204, 0, 0)');
         expect(getComputedStyle(container.querySelector('h1')!).color).toBe('rgb(255, 26, 26)');
+    });
+
+    it('should not hang on exponentially expanding variable references', () => {
+        const depth = 30;
+        const varLines: string[] = [];
+        for (let i = 1; i < depth; i++) {
+            varLines.push(`        --x${i}: var(--x${i + 1}) var(--x${i + 1});`);
+        }
+        varLines.push(`        --x${depth}: #770000;`);
+        container.innerHTML = multiline(
+            '<style>',
+            '    :root {',
+            ...varLines,
+            '    }',
+            '    h1 {',
+            '        color: rgb(var(--x1), 0, 0);',
+            '    }',
+            '</style>',
+            '<h1>CSS <strong>variables</strong></h1>',
+        );
+        createOrUpdateDynamicTheme(theme, null, false);
+        expect(getComputedStyle(container.querySelector('h1')!).color).toBe('rgb(255, 255, 255)');
     });
 
     it('should handle variables having multiple types', () => {
@@ -414,6 +453,20 @@ describe('CSS VARIABLES OVERRIDE', () => {
             '<style>',
             '    h1 {',
             '        background: rgb(var(--bg, 255, 0, 0));',
+            '    }',
+            '</style>',
+            '<h1>Colors with variables inside</h1>',
+        );
+        createOrUpdateDynamicTheme(theme, null, false);
+        expect(getComputedStyle(container.querySelector('h1')!).backgroundColor).toBe('rgb(204, 0, 0)');
+    });
+
+    it('should inspect fallback when variable is undefined', () => {
+        container.innerHTML = multiline(
+            '<style>',
+            '    h1 {',
+            '        --bg: var(--undefined-var, red);',
+            '        background: var(--bg);',
             '    }',
             '</style>',
             '<h1>Colors with variables inside</h1>',
@@ -1294,5 +1347,41 @@ describe('CSS VARIABLES OVERRIDE', () => {
 
         const elementStyle = getComputedStyle(container.querySelector('h1')!);
         expect(elementStyle.backgroundColor).toBe('rgb(204, 0, 0)');
+    });
+
+    it('should preserve empty custom property that overrides non-empty', () => {
+        container.innerHTML = multiline(
+            '<style>',
+            '    .non-empty { --grow: 1; }',
+            '    .empty { --grow: ; }',
+            '</style>',
+            '<div class="non-empty empty">Custom property with empty values</div>',
+        );
+        const el = container.querySelector('.empty') as HTMLElement;
+        expect(getComputedStyle(el).getPropertyValue('--grow')).toBe('');
+
+        createOrUpdateDynamicTheme(theme, null, false);
+        expect(getComputedStyle(el).getPropertyValue('--grow')).toBe('');
+    });
+
+    it('should not override variable inside nested @media', () => {
+        container.innerHTML = multiline(
+            '<style>',
+            '    :root { --size: 16px; }',
+            '    .nested-media {',
+            '        --margin: 8px;',
+            '        @media (min-width: 1px) {',
+            '            --margin: calc(2 * var(--size));',
+            '        }',
+            '    }',
+            '    span { display: block; margin-left: var(--margin); }',
+            '</style>',
+            '<div class="nested-media"><span>Nested media node with variables</span></div>',
+        );
+        const el = container.querySelector('span') as HTMLElement;
+        expect(getComputedStyle(el).marginLeft).toBe('32px');
+
+        createOrUpdateDynamicTheme(theme, null, false);
+        expect(getComputedStyle(el).marginLeft).toBe('32px');
     });
 });

@@ -1,6 +1,6 @@
 import type {Theme} from '../../definitions';
-import type {RGBA} from '../../utils/color';
 import {parseColorWithCache, rgbToHSL, hslToString} from '../../utils/color';
+import type {RGBA} from '../../utils/color';
 import type {ParsedGradient} from '../../utils/css-text/parse-gradient';
 import {parseGradient} from '../../utils/css-text/parse-gradient';
 import {clamp} from '../../utils/math';
@@ -10,7 +10,7 @@ import {getAbsoluteURL} from '../../utils/url';
 import {readImageDetailsCache, writeImageDetailsCache} from '../cache';
 import {logWarn, logInfo} from '../utils/log';
 
-import {cssURLRegex, getCSSURLValue, getCSSBaseBath} from './css-rules';
+import {cssURLRegex, getCSSURLValue, getCSSBaseBath, getRuleMediaText} from './css-rules';
 import type {ImageDetails} from './image';
 import {getImageDetails, getFilteredImageURL, getSolidColorImageURL, cleanImageProcessingCache, requestBlobURLCheck, isBlobURLCheckResultReady, tryConvertDataURLToBlobURL} from './image';
 import {modifyBackgroundColor, modifyBorderColor, modifyForegroundColor, modifyGradientColor, modifyShadowColor, clearColorModificationCache} from './modify-colors';
@@ -106,8 +106,9 @@ export function getModifiableCSSDeclaration(
         }
     } else if (property === 'background-image' || property === 'list-style-image') {
         const selectorText = rule.selectorText;
+        const media = getRuleMediaText(rule);
         const pushFilter = selectorText
-            ? (type: FilterType) => pushFilterSelector(selectorText, type)
+            ? (type: FilterType) => pushFilterSelector(selectorText, type, media)
             : null;
         modifier = getBgImageModifier(value, rule, ignoreImageSelectors, isCancelled, pushFilter);
     } else if (property.includes('shadow')) {
@@ -138,6 +139,8 @@ export function getModifiedUserAgentStyle(theme: Theme, isIFrame: boolean, style
         lines.push(`    background-color: ${modifyBackgroundColor({r: 255, g: 255, b: 255}, theme)} !important;`);
         lines.push('}');
     }
+    // color-scheme can change the background of an iframe
+    // that is supposed to be transparent
     if ((__CHROMIUM_MV3__ || isCSSColorSchemePropSupported) && theme.mode === 1) {
         lines.push('html {');
         lines.push(`    color-scheme: dark !important;`);
@@ -181,7 +184,7 @@ export function getModifiedUserAgentStyle(theme: Theme, isIFrame: boolean, style
         lines.push(getModifiedSelectionStyle(theme));
     }
     if (isLayerRuleSupported) {
-        lines.unshift('@layer {');
+        lines.unshift(`@layer darkreader {`);
         lines.push('}');
     }
     return lines.join('\n');
@@ -254,6 +257,8 @@ function defaultFallbackFactory(theme: Theme, {strict}: {strict: boolean}): stri
     lines.push(`    border-color: ${modifyBorderColor({r: 64, g: 64, b: 64}, theme)} !important;`);
     lines.push(`    color: ${modifyForegroundColor({r: 0, g: 0, b: 0}, theme)} !important;`);
     lines.push('}');
+    // MS Learn High Contrast issue
+    // https://github.com/darkreader/darkreader/issues/3618
     lines.push(`div[style*="background-color: rgb(135, 135, 135)"] {`);
     lines.push(`    background-color: #878787 !important;`);
     lines.push('}');
@@ -274,15 +279,15 @@ export function createFallbackFactory(fn: (colors: typeof colorModifiers) => Fal
 
 export type FilterType = 'invert' | 'dim' | 'none';
 
-let addFilterSelector: ((selector: string, type: FilterType) => void) | null = null;
+let addFilterSelector: ((selector: string, type: FilterType, media: string) => void) | null = null;
 
-export function setFilterSelectorHandler(fn: (selector: string, type: FilterType) => void): void {
+export function setFilterSelectorHandler(fn: (selector: string, type: FilterType, media: string) => void): void {
     addFilterSelector = fn;
 }
 
-export function pushFilterSelector(selector: string, type: FilterType): void {
+export function pushFilterSelector(selector: string, type: FilterType, media = ''): void {
     if (selector && addFilterSelector) {
-        addFilterSelector(selector, type);
+        addFilterSelector(selector, type, media);
     }
 }
 
@@ -378,7 +383,6 @@ interface BgImageMatches {
 }
 
 const imageSelectorQueue = new Map<string, Array<() => void>>();
-const imageSelectorValues = new Map<string, string>();
 const imageSelectorNodeQueue = new Set<Element>();
 let imageSelectorQueueFrameId: number | null = null;
 let classObserver: MutationObserver | null = null;
@@ -389,6 +393,11 @@ export function checkImageSelectors(node: Element | Document | ShadowRoot): void
             imageSelectorQueue.delete(selector);
             callbacks.forEach((cb) => cb());
         }
+    }
+    if (imageSelectorQueue.size === 0) {
+        classObserver?.disconnect();
+        classObserver = null;
+        return;
     }
     if (!classObserver) {
         classObserver = new MutationObserver((mutations) => {
@@ -513,7 +522,6 @@ export function getBgImageModifier(
                                 imageSelectorQueue.get(selector)!.push(resolve);
                             } else {
                                 imageSelectorQueue.set(selector, [resolve]);
-                                imageSelectorValues.set(selector, urlValue);
                             }
                         });
                     }
@@ -636,6 +644,7 @@ export function getBgImageModifier(
             const matchEnd = matchStart + match.length + offset;
             matchIndex = matchEnd;
 
+            // Make sure we still push all the unrelated content between gradients and URLs.
             if (prefixStart !== matchStart) {
                 if (prevHasComma) {
                     modifiers.push(() => {
@@ -669,6 +678,7 @@ export function getBgImageModifier(
                     return asyncResults.filter(Boolean).join('');
                 });
             }
+            // Strip `, initial` suffix. This is some weird computed value by the browser
             const combinedResult = results.join('');
             if (combinedResult.endsWith(', initial')) {
                 return combinedResult.slice(0, -9);

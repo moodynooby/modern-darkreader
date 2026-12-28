@@ -1,22 +1,55 @@
 import {isFirefox} from './platform';
+import {getDuration} from './time';
 
-async function getOKResponse(url: string, mimeType?: string, origin?: string): Promise<Response> {
-    const credentials = origin && url.startsWith(`${origin}/`) ? undefined : 'omit';
-    const response = await fetch(
+declare const __TEST__: boolean;
+
+declare global {
+    interface RequestInit {
+        targetAddressSpace?: string;
+    }
+}
+
+async function getOKResponse(url: string, mimeType: string | undefined, origin: string | undefined, forceCache: boolean | undefined): Promise<Response> {
+    const sameOrigin = origin && url.startsWith(`${origin}/`);
+    const cache: RequestCache = forceCache === false || !sameOrigin ? 'no-store' : 'force-cache';
+    const credentials = sameOrigin ? undefined : 'omit';
+    const redirect = mimeType === 'text/css' ? 'manual' : 'error';
+    // const targetAddressSpace = __TEST__ || sameOrigin ? undefined : 'public';
+    let response = await fetch(
         url,
         {
-            cache: 'force-cache',
+            cache,
             credentials,
             referrer: origin,
+            redirect,
+            // targetAddressSpace,
         },
     );
 
+    if (response.type === 'opaqueredirect') {
+        response = await fetch(
+            url,
+            {
+                cache,
+                credentials: 'omit',
+                referrer: origin,
+                targetAddressSpace: 'public',
+            },
+        );
+    }
+
+    // Firefox bug, content type is "application/x-unknown-content-type"
     if (isFirefox && mimeType === 'text/css' && url.startsWith('moz-extension://') && url.endsWith('.css')) {
         return response;
     }
 
-    if (mimeType && !(response.headers.get('Content-Type') === mimeType || response.headers.get('Content-Type')!.startsWith(`${mimeType};`))) {
+    const contentType = response.headers.get('Content-Type');
+    if (mimeType && !(contentType === mimeType || contentType?.startsWith(`${mimeType};`))) {
         throw new Error(`Mime type mismatch when loading ${url}`);
+    }
+
+    if (response.redirected && response.url && shouldIgnoreCors(new URL(response.url))) {
+        throw new Error('Cross-origin limit reached');
     }
 
     if (!response.ok) {
@@ -26,27 +59,131 @@ async function getOKResponse(url: string, mimeType?: string, origin?: string): P
     return response;
 }
 
-export async function loadAsDataURL(url: string, mimeType?: string): Promise<string> {
-    const response = await getOKResponse(url, mimeType);
+export async function loadAsDataURL(url: string, mimeType?: string, origin?: string, forceCache?: boolean): Promise<string> {
+    const response = await getOKResponse(url, mimeType, origin, forceCache);
     return await readResponseAsDataURL(response);
 }
 
-export async function loadAsBlob(url: string, mimeType?: string): Promise<Blob> {
-    const response = await getOKResponse(url, mimeType);
+export async function loadAsBlob(url: string, mimeType?: string, origin?: string, forceCache?: boolean): Promise<Blob> {
+    const response = await getOKResponse(url, mimeType, origin, forceCache);
     return await response.blob();
 }
 
 export async function readResponseAsDataURL(response: Response): Promise<string> {
     const blob = await response.blob();
-    const dataURL = await (new Promise<string>((resolve) => {
+    const dataURL = await (new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onloadend = () => resolve(reader.result as string);
+        reader.onerror = () => reject(reader.error);
         reader.readAsDataURL(blob);
     }));
     return dataURL;
 }
 
-export async function loadAsText(url: string, mimeType?: string, origin?: string): Promise<string> {
-    const response = await getOKResponse(url, mimeType, origin);
+export async function loadAsText(url: string, mimeType?: string, origin?: string, forceCache?: boolean): Promise<string> {
+    const response = await getOKResponse(url, mimeType, origin, forceCache);
     return await response.text();
+}
+
+const FAILURE_THRESHOLD = 16;
+const FAILURE_TTL = getDuration({minutes: 10});
+const failureCounters = new Map<string, number>();
+const failureExpires = new Map<string, number>();
+
+export function hasTooManyFailures(origin: string): boolean {
+    const failures = failureCounters.get(origin);
+    if (failures == null) {
+        return false;
+    }
+    if (Date.now() > (failureExpires.get(origin) ?? 0)) {
+        failureCounters.delete(origin);
+        failureExpires.delete(origin);
+        return false;
+    }
+    return failures >= FAILURE_THRESHOLD;
+}
+
+export function countRequestFailure(origin: string): void {
+    const now = Date.now();
+    const expires = failureExpires.get(origin) ?? 0;
+    failureCounters.set(origin, now > expires ? 1 : (failureCounters.get(origin) ?? 0) + 1);
+    failureExpires.set(origin, now + FAILURE_TTL);
+}
+
+const MAX_CORS_HOSTS = 16;
+const corsHosts = new Set<string>();
+const checkedOrigins = new Set<string>();
+const localAliases = [
+    '127-0-0-1.org.uk',
+    '42foo.com',
+    'domaincontrol.com',
+    'fbi.com',
+    'fuf.me',
+    'lacolhost.com',
+    'local.sisteminha.com',
+    'localfabriek.nl',
+    'localhost',
+    'localhst.co.uk',
+    'localmachine.info',
+    'localmachine.name',
+    'localtest.me',
+    'lvh.me',
+    'mouse-potato.com',
+    'nip.io',
+    'sslip.io',
+    'vcap.me',
+    'xip.io',
+    'yoogle.com',
+];
+const localSubDomains = [
+    '.corp',
+    '.direct',
+    '.home',
+    '.internal',
+    '.intranet',
+    '.lan',
+    '.local',
+    '.localdomain',
+    '.test',
+    '.zz',
+    ...localAliases.map((alias) => `.${alias}`),
+];
+
+function isIPHost(hostname: string): boolean {
+    if (hostname.startsWith('[')) {
+        return true;
+    }
+    const labels = hostname.split('.');
+    const last = labels[labels.length - 1];
+    return /^(0x[0-9a-f]+|\d+)$/i.test(last);
+}
+
+export function shouldIgnoreCors(url: URL) {
+    if (__TEST__) {
+        return false;
+    }
+    const {host, port, protocol} = url;
+    let hostname = url.hostname.replace(/\.+/g, '.');
+    if (hostname.endsWith('.')) {
+        hostname = hostname.slice(0, -1);
+    }
+    if (!corsHosts.has(host)) {
+        corsHosts.add(host);
+    }
+    if (checkedOrigins.has(url.origin)) {
+        return false;
+    }
+    if (
+        corsHosts.size >= MAX_CORS_HOSTS ||
+        protocol !== 'https:' ||
+        port !== '' ||
+        !hostname.includes('.') ||
+        localAliases.includes(hostname) ||
+        localSubDomains.some((sub) => hostname.endsWith(sub)) ||
+        isIPHost(hostname)
+    ) {
+        return true;
+    }
+    checkedOrigins.add(url.origin);
+    return false;
 }

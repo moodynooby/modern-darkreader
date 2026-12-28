@@ -25,50 +25,43 @@ import {Extension} from './extension';
 import {ASSERT} from './utils/log';
 import {sendLog} from './utils/sendLog';
 
-type TestMessage =
-  | {
-      type: 'getManifest';
-      id: number;
-    }
-  | {
-      type: 'changeSettings';
-      data: Partial<UserSettings>;
-      id: number;
-    }
-  | {
-      type: 'collectData';
-      id: number;
-    }
-  | {
-      type: 'getChromeStorage';
-      data: {
-        region: 'local' | 'sync';
+
+type TestMessage = {
+    type: 'getManifest';
+    id: number;
+} | {
+    type: 'changeSettings';
+    data: Partial<UserSettings>;
+    id: number;
+} | {
+    type: 'collectData';
+    id: number;
+} | {
+    type: 'getChromeStorage';
+    data: {
+        region: 'local' | 'sync' | 'session';
         keys: string | string[];
-      };
-      id: number;
-    }
-  | {
-      type: 'changeChromeStorage';
-      data: {
-        region: 'local' | 'sync';
-        data: { [key: string]: any };
-      };
-      id: number;
-    }
-  | {
-      type: 'firefox-createTab';
-      data: string;
-      id: number;
-    }
-  | {
-      type: 'firefox-getColorScheme';
-      id: number;
-    }
-  | {
-      type: 'firefox-emulateColorScheme';
-      data: ColorScheme;
-      id: number;
     };
+    id: number;
+} | {
+    type: 'changeChromeStorage';
+    data: {
+        region: 'local' | 'sync' | 'session';
+        data: {[key: string]: any};
+    };
+    id: number;
+} | {
+    type: 'firefox-createTab';
+    data: string;
+    id: number;
+} | {
+    type: 'firefox-getColorScheme';
+    id: number;
+} | {
+    type: 'firefox-emulateColorScheme';
+    data: ColorScheme;
+    id: number;
+};
 
 const extension = Extension.start();
 

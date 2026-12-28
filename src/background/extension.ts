@@ -51,7 +51,8 @@ export class Extension {
     private static startBarrier: PromiseBarrier<void, void> | null = null;
     private static stateManager: StateManager<ExtensionState> | null = null;
 
-    private static readonly ALARM_NAME = 'auto-time-alarm';
+    private static readonly AUTOMATION_ALARM_NAME = 'auto-time-alarm';
+    private static readonly WAKEUP_ALARM_NAME = 'wakeup-alarm';
     private static readonly LOCAL_STORAGE_KEY = 'Extension-state';
 
     private static readonly SYSTEM_COLOR_LOCAL_STORAGE_KEY = 'system-color-state';
@@ -72,6 +73,7 @@ export class Extension {
             getConnectionMessage: Extension.getConnectionMessage,
             getTabMessage: Extension.getTabMessage,
             onColorSchemeChange: Extension.onColorSchemeChange,
+            waitUntilReady: Extension.waitUntilReady,
         });
 
         Extension.startBarrier = new PromiseBarrier();
@@ -102,15 +104,21 @@ export class Extension {
         }
         if (isDark === null) {
             return Extension.systemColorStateManager.loadState();
-        } else if (Extension.wasLastColorSchemeDark !== isDark) {
-            Extension.wasLastColorSchemeDark = isDark;
-            return Extension.systemColorStateManager.saveState();
         }
+        Extension.wasLastColorSchemeDark = isDark;
+        return Extension.systemColorStateManager.saveState();
     }
 
-    private static alarmListener = (alarm: chrome.alarms.Alarm): void => {
-        if (alarm.name === Extension.ALARM_NAME) {
-            Extension.loadData().then(() => Extension.handleAutomationCheck());
+    private static alarmListener = async (alarm: chrome.alarms.Alarm): Promise<void> => {
+        if (
+            alarm.name === Extension.AUTOMATION_ALARM_NAME || (
+                alarm.name === Extension.WAKEUP_ALARM_NAME &&
+                (Date.now() - alarm.scheduledTime > getDuration({seconds: 30}))
+            )
+        ) {
+            await Extension.waitUntilReady();
+            await Extension.loadData();
+            Extension.handleAutomationCheck();
         }
     };
 
@@ -177,7 +185,7 @@ export class Extension {
             if (nextCheck < Date.now()) {
                 logWarn(`Alarm is set in the past: ${nextCheck}. The time is: ${new Date()}. ISO: ${(new Date()).toISOString()}`);
             } else {
-                chrome.alarms.create(Extension.ALARM_NAME, {when: nextCheck});
+                chrome.alarms.create(Extension.AUTOMATION_ALARM_NAME, {when: nextCheck});
             }
         }
     }
@@ -185,6 +193,11 @@ export class Extension {
     private static wakeInterval: number = -1;
 
     private static runWakeDetector() {
+        if (__CHROMIUM_MV3__) {
+            chrome.alarms.create(Extension.WAKEUP_ALARM_NAME, {periodInMinutes: 1});
+            return;
+        }
+
         const WAKE_CHECK_INTERVAL = getDuration({minutes: 1});
         const WAKE_CHECK_INTERVAL_ERROR = getDuration({seconds: 10});
         if (this.wakeInterval >= 0) {
@@ -232,13 +245,12 @@ export class Extension {
             setTheme: Extension.setTheme,
             toggleActiveTab: Extension.toggleActiveTab,
             loadConfig: ConfigManager.load,
+            waitUntilReady: Extension.waitUntilReady,
         };
     }
 
     private static onCommandInternal = async (command: Command, tabId: number | null, frameId: number | null, frameURL: string | null) => {
-        if (Extension.startBarrier!.isPending()) {
-            await Extension.startBarrier!.entry();
-        }
+        await Extension.waitUntilReady();
         Extension.stateManager!.loadState();
         switch (command) {
             case 'toggle':
@@ -342,6 +354,12 @@ export class Extension {
             isDarkThemeDetected,
         };
     }
+
+    private static waitUntilReady = async (): Promise<void> => {
+        if (Extension.startBarrier!.isPending()) {
+            await Extension.startBarrier!.entry();
+        }
+    };
 
     private static async getConnectionMessage(tabURL: string, url: string, isTopFrame: boolean, topFrameHasDarkTheme?: boolean) {
         await Extension.loadData();

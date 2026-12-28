@@ -1,3 +1,99 @@
+# 4.9.138 (December 20, 2026)
+- Fixed storing large settings records.
+- Fixed detecting dark theme for elements with transparent backgrounds.
+- Optimized CSS caching.
+
+# 4.9.137 (December 8, 2026)
+- Firefox: Fixed processing adopted style sheets (Reddit issue).
+
+# 4.9.136 (December 3, 2026)
+
+- Check for theme meta tag before performing dark theme detection.
+- Optimized network request failures.
+- Fixed handling SVG images with XML declaration.
+- Fixed processing SVG attributes with CSS variables.
+- Fixed styling when there's an empty link element.
+- Fixed performance when tab was opened in background.
+- Fixed handling CSS variables defined later.
+
+# 4.9.135 (November 6, 2026)
+
+- Edge iOS: Update user interface.
+- Edge: Fixed not updating a page when picking a theme.
+- Fixed infinite loop when style element is added and moved immediately.
+- Chrome: Fixed PDF inversion.
+- API: Allow partial theme options.
+- Fixed CSS layers order.
+- Fixed handling SVG color attributes.
+- Fixed Dev Tools detector hints config not being applied after restart.
+
+# 4.9.134 (October 27, 2026)
+
+- Edge: Optimized style injection.
+- Handle @media for inversion selectors (Gmail icons issue).
+- Optimized storing extension's state.
+- Fixed overriding undefined CSS variables.
+- Chrome, Edge: Fixed watching for style changes after toggling the extension.
+- Chrome: Fixed theme detection for Picture-In-Picture mode.
+
+# 4.9.133 (September 24, 2026)
+
+- Fixed HTTP 431 error on Salesforce.
+- Fixed fallback theme being applied until the icon is clicked.
+
+# 4.9.132 (September 15, 2026)
+
+- Chrome, Edge: Fixed errors for proxy server users.
+
+# 4.9.131 (September 14, 2026)
+
+- Edge: Manifest V3 build.
+- Improved responsiveness after computer wakes up.
+- Improved dark theme detection.
+- Fixed infinite loop when attribute change causes DOM rebuilding.
+- Stricter cross-origin request limitations.
+- Optimized document.styleSheets override.
+- Fixed CSS cache memory leak.
+
+# 4.9.130 (September 1, 2026)
+
+- Added support for @container queries.
+- Optimized CSS change hash.
+- One-click code activation.
+- Chrome, Edge: Improved PDF viewer panel theme.
+- Inspect undefined CSS variables with a fallback.
+- Fixed responsiveness when computer wakes up.
+- Fixed Google Sheets cell colors in Dynamic mode.
+- Fixed Data URL error handling.
+- FIxed color scheme state management.
+- Fixed style injection (bloomberg.com issue).
+
+# 4.9.129 (July 14, 2026)
+
+- Improved performance when handling variables references.
+- Improved image inversion, color and inline style caching.
+- Fixed high CPU usage when doing unnecessary variable matching (ChatGPT issue).
+- Fixed circular @import references.
+
+# 4.9.128 (June 19, 2026)
+
+- Firefox: Improved adopted style sheets handling performance.
+- Fixed high CPU usage when handling inline background image variables.
+- Firefox: Fixed saving Dev Tools changes.
+- Fixed empty background attribute handling.
+
+# 4.9.127 (June 5, 2026)
+
+- Fixed high CPU usage for inline style background image variables.
+
+# 4.9.126 (June 3, 2026)
+
+- Optimized image inversion.
+- Improved dark theme detection.
+- Chrome: Fixed affecting Picture-in-Picture mode.
+- Firefox: Fixed adopted style sheets performance (Reddit issue).
+
+
 # 4.9.125 (April 28, 2026)
 
 - Detector Hints editor in Dev Tools.

@@ -107,7 +107,7 @@ export default function Body(props: ViewProps) {
     });
 
     return (
-        <body>
+        <body class="m-body-short">
             <section class="m-section">
                 <Logo />
             </section>

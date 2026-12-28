@@ -30,7 +30,8 @@ export async function getImageDetails(url: string): Promise<ImageDetails> {
     return new Promise<ImageDetails>(async (resolve, reject) => {
         try {
             let dataURL = url.startsWith('data:') ? url : await getDataURL(url);
-            const blob = tryConvertDataURLToBlobSync(dataURL) ?? await loadAsBlob(url);
+            const forceCache = !chrome?.extension?.inIncognitoContext;
+            const blob = tryConvertDataURLToBlobSync(dataURL) ?? await loadAsBlob(url, undefined, undefined, forceCache);
             let image: ImageBitmap | HTMLImageElement;
             let useViewBox = false;
             if (dataURL.startsWith('data:image/svg+xml')) {
@@ -46,20 +47,29 @@ export async function getImageDetails(url: string): Promise<ImageDetails> {
                     } else if (svgText.startsWith('%3c')) {
                         svgText = decodeURIComponent(svgText);
                     }
-                    if (svgText.startsWith('<svg ')) {
-                        const closingIndex = svgText.indexOf('>');
-                        const svgOpening = svgText.slice(0, closingIndex + 1).toLocaleLowerCase();
-                        if (svgOpening.includes('viewbox=') && !svgOpening.includes('width=') && !svgOpening.includes('height=')) {
+                    // The root tag can come after an XML declaration, comments, or whitespace
+                    const svgTagIndex = svgText.indexOf('<svg ');
+                    if (svgTagIndex >= 0) {
+                        const closingIndex = svgText.indexOf('>', svgTagIndex);
+                        const svgOpening = svgText.slice(svgTagIndex, closingIndex + 1).toLocaleLowerCase();
+                        if (
+                            svgOpening.includes(' viewbox') &&
+                            !svgOpening.includes(' width') &&
+                            !svgOpening.includes(' height')
+                        ) {
                             useViewBox = true;
 
-                            const viewboxIndex = svgOpening.indexOf('viewbox=');
+                            // Explicitly set size due to unexpected drawImage() behavior
+                            const viewboxIndex = svgOpening.indexOf(' viewbox=') + 1;
                             const quote = svgOpening[viewboxIndex + 8];
                             const viewboxCloseIndex = svgOpening.indexOf(quote, viewboxIndex + 9);
                             const viewBox = svgOpening.slice(viewboxIndex + 9, viewboxCloseIndex).split(' ').map((x) => parseFloat(x));
                             if (viewBox.length === 4 && !viewBox.some((x) => isNaN(x))) {
                                 const width = viewBox[2] - viewBox[0];
                                 const height = viewBox[3] - viewBox[1];
-                                dataURL = `data:image/svg+xml;base64,${btoa(`<svg width="${width}" height="${height}" ${svgText.slice(5)}`)}`;
+                                const svgPrefix = svgText.slice(0, svgTagIndex);
+                                const svgRest = svgText.slice(svgTagIndex + 5);
+                                dataURL = `data:image/svg+xml;base64,${btoa(`${svgPrefix}<svg width="${width}" height="${height}" ${svgRest}`)}`;
                             }
                         }
                     }
@@ -88,7 +98,8 @@ export async function getImageDetails(url: string): Promise<ImageDetails> {
 async function getDataURL(url: string): Promise<string> {
     const parsedURL = new URL(url);
     if (parsedURL.origin === location.origin) {
-        return await loadAsDataURL(url);
+        const forceCache = !chrome?.extension?.inIncognitoContext;
+        return await loadAsDataURL(url, undefined, undefined, forceCache);
     }
     return await bgFetch({url, responseType: 'data-url', origin: location.origin});
 }
@@ -244,7 +255,7 @@ function analyzeImage(image: ImageBitmap | HTMLImageElement) {
         r: Math.round(sumR / opaquePixelsCount),
         g: Math.round(sumG / opaquePixelsCount),
         b: Math.round(sumB / opaquePixelsCount),
-        a: transparentPixelsCount / totalPixelsCount,
+        a: opaquePixelsCount / totalPixelsCount,
     } : null;
 
     return {
@@ -296,9 +307,9 @@ function onCSPError(err: SecurityPolicyViolationEvent) {
 
 document.addEventListener('securitypolicyviolation', onCSPError);
 
-const objectURLs = new Set<string>();
+const filteredImageURLs = new Map<string, {matrix: string; url: string}>();
 
-export function getFilteredImageURL({dataURL, width, height, useViewBox}: ImageDetails, theme: Theme): string {
+export function getFilteredImageURL({dataURL, width, height, useViewBox, src}: ImageDetails, theme: Theme): string {
     if (dataURL.startsWith('data:image/svg+xml')) {
         dataURL = escapeXML(dataURL);
     }
@@ -319,13 +330,21 @@ export function getFilteredImageURL({dataURL, width, height, useViewBox}: ImageD
         return `data:image/svg+xml;base64,${btoa(svg)}`;
     }
 
+    const cached = filteredImageURLs.get(src);
+    if (cached && cached.matrix === matrix) {
+        return cached.url;
+    }
+
     const bytes = new Uint8Array(svg.length);
     for (let i = 0; i < svg.length; i++) {
         bytes[i] = svg.charCodeAt(i);
     }
     const blob = new Blob([bytes], {type: 'image/svg+xml'});
     const objectURL = URL.createObjectURL(blob);
-    objectURLs.add(objectURL);
+    if (cached) {
+        URL.revokeObjectURL(cached.url);
+    }
+    filteredImageURLs.set(src, {matrix, url: objectURL});
     return objectURL;
 }
 
@@ -360,6 +379,9 @@ function tryConvertDataURLToBlobSync(dataURL: string): Blob | null {
     const encoding = dataURL.substring(semicolonIndex + 1, commaIndex).toLocaleLowerCase();
     const mediaType = dataURL.substring(colonIndex + 1, semicolonIndex);
 
+    // It should be possible to easily convert UTF-8,
+    // though it is unclear if decodeURIComponent will be necessary
+    // and if it will be performant enough for big Data URLs
     if (encoding !== 'base64' || !mediaType) {
         return null;
     }
@@ -399,8 +421,8 @@ export async function tryConvertDataURLToBlobURL(dataURL: string): Promise<strin
 export function cleanImageProcessingCache(): void {
     imageManager && imageManager.stop();
     removeCanvas();
-    objectURLs.forEach((u) => URL.revokeObjectURL(u));
-    objectURLs.clear();
+    filteredImageURLs.forEach(({url}) => URL.revokeObjectURL(url));
+    filteredImageURLs.clear();
     dataURLBlobURLs.forEach((u) => URL.revokeObjectURL(u));
     dataURLBlobURLs.clear();
 }

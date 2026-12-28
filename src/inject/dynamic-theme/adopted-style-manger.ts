@@ -1,8 +1,9 @@
 import type {Theme} from '../../definitions';
+import {forEach, find, filter} from '../../utils/array';
+import {isFirefox} from '../../utils/platform';
 
 import {iterateCSSRules} from './css-rules';
 import {defineSheetScope} from './style-scope';
-import type {CSSBuilder} from './stylesheet-modifier';
 import {createStyleSheetModifier} from './stylesheet-modifier';
 
 let canUseSheetProxy = false;
@@ -10,6 +11,7 @@ document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseShee
 
 const overrides = new WeakSet<CSSStyleSheet>();
 const overridesBySource = new WeakMap<CSSStyleSheet, CSSStyleSheet>();
+const drSheetCheckResults = new WeakMap<CSSStyleSheet, boolean>();
 
 export interface AdoptedStyleSheetManager {
     render(theme: Theme, ignoreImageAnalysis: string[]): void;
@@ -21,12 +23,37 @@ export function canHaveAdoptedStyleSheets(node: Document | ShadowRoot): boolean 
     return Array.isArray(node.adoptedStyleSheets);
 }
 
+const getAdoptedSheets: (node: Document | ShadowRoot) => CSSStyleSheet[] = isFirefox ?
+    (node) => (node.adoptedStyleSheets as any).wrappedJSObject ?? node.adoptedStyleSheets :
+    (node) => node.adoptedStyleSheets;
+
+const createOverrideSheet: () => CSSStyleSheet = isFirefox ?
+    () => {
+        const pageWindow: any = (window as any).wrappedJSObject ?? window;
+        return new pageWindow.CSSStyleSheet();
+    } :
+    () => new CSSStyleSheet();
+
+function isDarkReaderSheet(sheet: CSSStyleSheet): boolean {
+    let result = drSheetCheckResults.get(sheet);
+    if (result != null) {
+        return result;
+    }
+    result = Boolean(
+        sheet &&
+        sheet.cssRules.length > 0 &&
+        (sheet.cssRules[0] as CSSStyleRule).selectorText?.startsWith('#__darkreader'),
+    );
+    drSheetCheckResults.set(sheet, result);
+    return result;
+}
+
 export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): AdoptedStyleSheetManager {
     let cancelAsyncOperations = false;
 
     function iterateSourceSheets(iterator: (sheet: CSSStyleSheet) => void) {
-        node.adoptedStyleSheets.forEach((sheet) => {
-            if (!overrides.has(sheet)) {
+        forEach(getAdoptedSheets(node), (sheet) => {
+            if (!overrides.has(sheet) && !isDarkReaderSheet(sheet)) {
                 iterator(sheet);
             }
             defineSheetScope(sheet, node);
@@ -34,25 +61,27 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
     }
 
     function injectSheet(sheet: CSSStyleSheet, override: CSSStyleSheet) {
-        const newSheets = [...node.adoptedStyleSheets];
+        const newSheets = isFirefox ? getAdoptedSheets(node) : [...node.adoptedStyleSheets];
         const sheetIndex = newSheets.indexOf(sheet);
         const overrideIndex = newSheets.indexOf(override);
         if (overrideIndex >= 0) {
             newSheets.splice(overrideIndex, 1);
         }
         newSheets.splice(sheetIndex + 1, 0, override);
-        node.adoptedStyleSheets = newSheets;
+        if (!isFirefox) {
+            node.adoptedStyleSheets = newSheets;
+        }
     }
 
     function clear() {
-        const newSheets = [...node.adoptedStyleSheets];
+        const newSheets = isFirefox ? getAdoptedSheets(node) : [...node.adoptedStyleSheets];
         for (let i = newSheets.length - 1; i >= 0; i--) {
             const sheet = newSheets[i];
             if (overrides.has(sheet)) {
                 newSheets.splice(i, 1);
             }
         }
-        if (node.adoptedStyleSheets.length !== newSheets.length) {
+        if (!isFirefox && node.adoptedStyleSheets.length !== newSheets.length) {
             node.adoptedStyleSheets = newSheets;
         }
         sourceSheets = new WeakSet();
@@ -80,7 +109,10 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
             count += sheet.cssRules.length;
         });
         if (count === 1) {
-            const rule = node.adoptedStyleSheets[0].cssRules[0];
+            // MS Copilot issue, where there is an empty `:root {}` style at the beginning.
+            // Counting all the rules for all the shadow DOM elements can be expensive.
+            const sourceSheet = find(getAdoptedSheets(node), (s) => !overrides.has(s) && !isDarkReaderSheet(s));
+            const rule = sourceSheet?.cssRules[0];
             return rule instanceof CSSStyleRule ? rule.style.length : count;
         }
         return count;
@@ -92,9 +124,10 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
     function render(theme: Theme, ignoreImageAnalysis: string[]) {
         clear();
 
-        for (let i = node.adoptedStyleSheets.length - 1; i >= 0; i--) {
-            const sheet = node.adoptedStyleSheets[i];
-            if (overrides.has(sheet)) {
+        const sheets = getAdoptedSheets(node);
+        for (let i = sheets.length - 1; i >= 0; i--) {
+            const sheet = sheets[i];
+            if (overrides.has(sheet) || isDarkReaderSheet(sheet)) {
                 continue;
             }
 
@@ -107,7 +140,7 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
             }
 
             const rules = sheet.cssRules;
-            const override = new CSSStyleSheet();
+            const override = createOverrideSheet();
             overridesBySource.set(sheet, override);
             iterateCSSRules(rules, (rule) => sourceDeclarations.add(rule.style));
 
@@ -144,7 +177,7 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
         callbackRequested = true;
         queueMicrotask(() => {
             callbackRequested = false;
-            const sheets = node.adoptedStyleSheets.filter((s) => !overrides.has(s));
+            const sheets = filter(getAdoptedSheets(node), (s) => !overrides.has(s) && !isDarkReaderSheet(s));
             sheets.forEach((sheet) => overridesBySource.delete(sheet));
             callback(sheets);
         });
@@ -193,125 +226,4 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
         destroy,
         watch,
     };
-}
-
-export interface AdoptedStyleSheetFallback {
-    render(options: {
-        theme: Theme;
-        ignoreImageAnalysis: string[];
-        cssRules: CSSRule[] | CSSRuleList;
-    }): void;
-    commands(): DeepStyleSheetCommand[];
-    destroy(): void;
-}
-
-interface StyleSheetInsertCommand {
-    type: 'insert';
-    index: number;
-    cssText: string;
-}
-
-interface StyleSheetDeleteCommand {
-    type: 'delete';
-    index: number;
-}
-
-interface StyleSheetReplaceCommand {
-    type: 'replace';
-    cssText: string;
-}
-
-type StyleSheetCommand = StyleSheetInsertCommand | StyleSheetDeleteCommand | StyleSheetReplaceCommand;
-
-interface DeepStyleSheetCommand {
-    type: 'insert' | 'delete' | 'replace';
-    path: number[];
-    cssText?: string;
-}
-
-class StyleSheetCommandBuilder implements CSSBuilder {
-    cssRules: StyleSheetCommandBuilder[] = [];
-
-    private commands: StyleSheetCommand[] = [];
-
-    insertRule(cssText: string, index = 0): number {
-        this.commands.push({type: 'insert', index, cssText});
-        this.cssRules.splice(index, 0, new StyleSheetCommandBuilder());
-        return index;
-    }
-
-    deleteRule(index: number): void {
-        this.commands.push({type: 'delete', index});
-        this.cssRules.splice(index, 1);
-    }
-
-    replaceSync(cssText: string) {
-        this.commands.splice(0);
-        this.commands.push({type: 'replace', cssText});
-        if (cssText === '') {
-            this.cssRules.splice(0);
-        } else {
-            throw new Error('StyleSheetCommandBuilder.replaceSync() is not fully supported');
-        }
-    }
-
-    getDeepCSSCommands() {
-        const deep: DeepStyleSheetCommand[] = [];
-        this.commands.forEach((command) => {
-            deep.push({
-                type: command.type,
-                cssText: command.type !== 'delete' ? command.cssText : '',
-                path: command.type === 'replace' ? [] : [command.index],
-            });
-        });
-        this.cssRules.forEach((rule, i) => {
-            const childCommands = rule.getDeepCSSCommands();
-            childCommands.forEach((c) => c.path.unshift(i));
-        });
-        return deep;
-    }
-
-    clearDeepCSSCommands() {
-        this.commands.splice(0);
-        this.cssRules.forEach((rule) => rule.clearDeepCSSCommands());
-    }
-}
-
-export function createAdoptedStyleSheetFallback(): AdoptedStyleSheetFallback {
-    let cancelAsyncOperations = false;
-
-    const builder = new StyleSheetCommandBuilder();
-
-    function render(options: {
-        theme: Theme;
-        ignoreImageAnalysis: string[];
-        cssRules: CSSRuleList | CSSRule[];
-    }) {
-        const prepareSheet = () => {
-            builder.replaceSync('');
-            return builder;
-        };
-
-        const sheetModifier = createStyleSheetModifier();
-        sheetModifier.modifySheet({
-            prepareSheet,
-            sourceCSSRules: options.cssRules,
-            theme: options.theme,
-            ignoreImageAnalysis: options.ignoreImageAnalysis,
-            force: false,
-            isAsyncCancelled: () => cancelAsyncOperations,
-        });
-    }
-
-    function commands() {
-        const commands = builder.getDeepCSSCommands();
-        builder.clearDeepCSSCommands();
-        return commands;
-    }
-
-    function destroy() {
-        cancelAsyncOperations = true;
-    }
-
-    return {render, destroy, commands};
 }

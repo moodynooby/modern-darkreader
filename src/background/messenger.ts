@@ -14,11 +14,12 @@ import {makeFirefoxHappy} from './make-firefox-happy';
 import {ASSERT} from './utils/log';
 
 export interface ExtensionAdapter {
-  collect: () => Promise<ExtensionData>;
-  changeSettings: (settings: Partial<UserSettings>) => Promise<void>;
-  setTheme: (theme: Partial<Theme>) => void;
-  toggleActiveTab: () => void;
-  loadConfig: (options: { local: boolean }) => Promise<void>;
+    collect: () => Promise<ExtensionData>;
+    changeSettings: (settings: Partial<UserSettings>) => Promise<void>;
+    setTheme: (theme: Partial<Theme>) => void;
+    toggleActiveTab: () => void;
+    loadConfig: (options: {local: boolean}) => Promise<void>;
+    waitUntilReady: () => Promise<void>;
 }
 
 export default class Messenger {
@@ -53,9 +54,11 @@ export default class Messenger {
             chrome.runtime.getURL('/ui/options/index.html'),
         ];
         if (allowedSenderURL.includes(sender.url!)) {
-            Messenger.onUIMessage(message as MessageUItoBG, sendResponse);
+            Messenger.adapter
+                .waitUntilReady()
+                .then(() => Messenger.onUIMessage(message as MessageUItoBG, sendResponse));
             return [MessageTypeUItoBG.GET_DATA].includes(
-        message.type as MessageTypeUItoBG,
+                message.type as MessageTypeUItoBG,
             );
         }
     }

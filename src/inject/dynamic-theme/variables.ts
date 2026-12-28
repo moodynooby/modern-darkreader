@@ -32,6 +32,7 @@ export class VariablesStore {
     private varTypes = new Map<string, number>();
     private rulesQueue = new Set<CSSRuleList | CSSRule[]>();
     private inlineStyleQueue: CSSStyleDeclaration[] = [];
+    private varDependantQueue: Array<{property: string; value: string}> = [];
     private definedVars = new Set<string>();
     private varRefs = new Map<string, Set<string>>();
     private unknownColorVars = new Set<string>();
@@ -43,12 +44,14 @@ export class VariablesStore {
     private unstableVarValues = new Map<string, string>();
     private varFilterTypes = new Map<string, FilterType>();
     private notifyingVarFilterTypes = new Set<string>();
+    private varsChanged = false;
     private onRootVariableDefined: () => void;
 
     clear(): void {
         this.varTypes.clear();
         this.rulesQueue.clear();
         this.inlineStyleQueue.splice(0);
+        this.varDependantQueue.splice(0);
         this.definedVars.clear();
         this.varRefs.clear();
         this.unknownColorVars.clear();
@@ -77,15 +80,27 @@ export class VariablesStore {
         this.inlineStyleQueue.push(style);
     }
 
+    addVarDependantForMatching(property: string, value: string): void {
+        this.varDependantQueue.push({property, value});
+    }
+
     matchVariablesAndDependents(): void {
-        if (this.rulesQueue.size === 0 && this.inlineStyleQueue.length === 0) {
+        if (
+            this.rulesQueue.size === 0 &&
+            this.inlineStyleQueue.length === 0 &&
+            this.varDependantQueue.length === 0
+        ) {
             return;
         }
         this.changedTypeVars.clear();
         this.initialVarTypes = new Map(this.varTypes);
+        this.varsChanged = false;
         this.collectRootVariables();
         this.collectVariablesAndVarDep();
         this.collectRootVarDependents();
+        if (!this.varsChanged) {
+            return;
+        }
 
         this.varRefs.forEach((refs, v) => {
             refs.forEach((r) => {
@@ -289,7 +304,7 @@ export class VariablesStore {
         if (property === 'background' || property === 'background-image' || property === 'box-shadow') {
             return (theme) => {
                 const unknownVars = new Set<string>();
-                const modify = () => {
+                const modify = (wrapUnknownVars = false) => {
                     const variableReplaced = replaceCSSVariablesNames(
                         sourceValue,
                         (v) => {
@@ -300,10 +315,11 @@ export class VariablesStore {
                                 return wrapBgImgVariableName(v);
                             }
                             unknownVars.add(v);
-                            return v;
+                            return wrapUnknownVars ? wrapBgColorVariableName(v) : v;
                         },
                         (fallback) => tryModifyBgColor(fallback, theme),
                     );
+                    // Check if the property is box-shadow and if so, do a pass-through to modify the shadow.
                     if (property === 'box-shadow') {
                         const shadowModifier = getShadowModifierWithInfo(variableReplaced)!;
                         const modifiedShadow = shadowModifier(theme);
@@ -316,9 +332,9 @@ export class VariablesStore {
 
                 const modified = modify();
                 if (unknownVars.size > 0) {
-                    // TODO: Return a fallback value along with a way to subscribe for a change.
+                    // web.dev and voice.google.com issue where the variable is never defined, but the fallback is.
                     if (isFallbackResolved(modified)) {
-                        return modified;
+                        return modify(true);
                     }
                     return new Promise<string>((resolve) => {
                         for (const unknownVar of unknownVars.values()) {
@@ -419,8 +435,12 @@ export class VariablesStore {
         this.inlineStyleQueue.forEach((style) => {
             this.collectVarsFromCSSDeclarations(style);
         });
+        this.varDependantQueue.forEach(({property, value}) => {
+            this.inspectVarDependant(property, value);
+        });
         this.rulesQueue.clear();
         this.inlineStyleQueue.splice(0);
+        this.varDependantQueue.splice(0);
     }
 
     private collectVarsFromCSSDeclarations(style: CSSStyleDeclaration) {
@@ -455,25 +475,34 @@ export class VariablesStore {
     private inspectVariable(varName: string, value: string) {
         this.unstableVarValues.set(varName, value);
 
-        if (isVarDependant(value) && isConstructedColorVar(value)) {
-            this.unknownColorVars.add(varName);
+        const hasVar = isVarDependant(value);
+        if (hasVar && isConstructedColorVar(value)) {
+            if (!this.unknownColorVars.has(varName)) {
+                this.unknownColorVars.add(varName);
+                this.varsChanged = true;
+            }
             this.definedVars.add(varName);
         }
         if (this.definedVars.has(varName)) {
             return;
         }
         this.definedVars.add(varName);
+        this.varsChanged = true;
 
+        const valueOrFallback = hasVar ? getVarFallback(value) : value;
+
+        // Check if the value is either a raw value or a value that can be parsed
+        // e.g. rgb, hsl.
         const isColor = Boolean(
-            getRGBValues(value) ||
-            parseColorWithCache(value)
+            getRGBValues(valueOrFallback) ||
+            parseColorWithCache(valueOrFallback)
         );
         if (isColor) {
             this.unknownColorVars.add(varName);
         } else if (
-            value.includes('url(') ||
-            value.includes('linear-gradient(') ||
-            value.includes('radial-gradient(')
+            valueOrFallback.includes('url(') ||
+            valueOrFallback.includes('linear-gradient(') ||
+            valueOrFallback.includes('radial-gradient(')
         ) {
             this.resolveVariableType(varName, VAR_TYPE_BG_IMG);
         }
@@ -487,6 +516,13 @@ export class VariablesStore {
         if (newType !== initialType || this.undefinedVars.has(varName)) {
             this.changedTypeVars.add(varName);
             this.undefinedVars.delete(varName);
+        }
+        if (
+            newType !== currentType ||
+            this.unknownColorVars.has(varName) ||
+            this.unknownBgVars.has(varName)
+        ) {
+            this.varsChanged = true;
         }
         this.unknownColorVars.delete(varName);
         this.unknownBgVars.delete(varName);
@@ -509,7 +545,11 @@ export class VariablesStore {
                 if (!this.varRefs.has(property)) {
                     this.varRefs.set(property, new Set());
                 }
-                this.varRefs.get(property)!.add(ref);
+                const refs = this.varRefs.get(property)!;
+                if (!refs.has(ref)) {
+                    refs.add(ref);
+                    this.varsChanged = true;
+                }
             });
         } else if (property === 'background-color' || property === 'box-shadow') {
             this.iterateVarDeps(value, (v) => this.resolveVariableType(v, VAR_TYPE_BG_COLOR));
@@ -531,8 +571,9 @@ export class VariablesStore {
                 this.iterateVarRefs(v, (ref) => {
                     if (isBgColor) {
                         this.resolveVariableType(ref, VAR_TYPE_BG_COLOR);
-                    } else {
+                    } else if (!this.unknownBgVars.has(ref)) {
                         this.unknownBgVars.add(ref);
+                        this.varsChanged = true;
                     }
                 });
             });
@@ -548,23 +589,20 @@ export class VariablesStore {
         varDeps.forEach((v) => iterator(v));
     }
 
-    private findVarRef(varName: string, iterator: (v: string) => boolean, stack = new Set<string>()): string | null {
-        if (stack.has(varName)) {
-            return null;
-        }
-        stack.add(varName);
-        const result = iterator(varName);
-        if (result) {
-            return varName;
-        }
-        const refs = this.varRefs.get(varName);
-        if (!refs || refs.size === 0) {
-            return null;
-        }
-        for (const ref of refs) {
-            const found = this.findVarRef(ref, iterator, stack);
-            if (found) {
-                return found;
+    private findVarRef(varName: string, iterator: (v: string) => boolean, visited = new Set<string>()): string | null {
+        const queue = [varName];
+        while (queue.length > 0) {
+            const v = queue.pop()!;
+            if (visited.has(v)) {
+                continue;
+            }
+            visited.add(v);
+            if (iterator(v)) {
+                return v;
+            }
+            const refs = this.varRefs.get(v);
+            if (refs) {
+                refs.forEach((ref) => queue.push(ref));
             }
         }
         return null;
@@ -581,7 +619,7 @@ export class VariablesStore {
         this.onRootVariableDefined = callback;
     }
 
-    putRootVars(styleElement: HTMLStyleElement, theme: Theme): void {
+    getRootVarsText(theme: Theme): string {
         const declarations = new Map<string, string>();
         iterateCSSDeclarations(document.documentElement.style, (property, value) => {
             if (isVariable(property)) {
@@ -603,7 +641,11 @@ export class VariablesStore {
             cssLines.push(`    ${property}: ${value};`);
         }
         cssLines.push('}');
-        const cssText = cssLines.join('\n');
+        return cssLines.join('\n');
+    }
+
+    putRootVars(styleElement: HTMLStyleElement, theme: Theme): void {
+        const cssText = this.getRootVarsText(theme);
         const sheet = styleElement.sheet;
         if (sheet) {
             if (sheet.cssRules.length > 0) {
@@ -714,6 +756,16 @@ export function replaceCSSVariablesNames(
     return replaceVariablesMatches(value, matchReplacer);
 }
 
+function getVarFallback(value: string): string {
+    return replaceVariablesMatches(value, (match) => {
+        const {fallback} = getVariableNameAndFallback(match);
+        if (!fallback) {
+            return '';
+        }
+        return isVarDependant(fallback) ? getVarFallback(fallback) : fallback;
+    });
+}
+
 function iterateVarDependencies(value: string, iterator: (varName: string) => void) {
     replaceCSSVariablesNames(value, (varName) => {
         iterator(varName);
@@ -816,15 +868,17 @@ function handleRawColorValue(
     if (rgb) {
         const outputColor = modifyFunction(rgb, theme, !isRaw);
 
+        // If it's raw, we need to convert it back to the "raw" format.
         if (isRaw) {
+            // This should technically never fail(returning an empty string),
+            // but just to be safe, we will return outputColor.
             const outputInRGB = parseColorWithCache(outputColor);
             return (
                 outputInRGB ? (
                     Number.isNaN(outputInRGB.a) || outputInRGB.a === 1 ?
                         `${outputInRGB.r}, ${outputInRGB.g}, ${outputInRGB.b}` :
                         `${outputInRGB.r}, ${outputInRGB.g}, ${outputInRGB.b}, ${outputInRGB.a}`
-                ) :
-                    outputColor
+                ) : outputColor
             );
         }
         return outputColor;
@@ -844,23 +898,36 @@ function tryModifyBorderColor(color: string, theme: Theme) {
     return handleRawColorValue(color, theme, modifyBorderColor);
 }
 
-function insertVarValues(source: string, varValues: Map<string, string>, fullStack = new Set<string>()) {
+const MAX_VARIABLE_SUBSTITUTIONS = 100000;
+const MAX_VARIABLE_DEPTH = 1000;
+
+function insertVarValues(source: string, varValues: Map<string, string>, stack = new Set<string>(), cache = new Map<string, string | null>(), depth = 0) {
+    if (depth > MAX_VARIABLE_DEPTH) {
+        return null;
+    }
     let containsUnresolvedVar = false;
-    const matchReplacer = (match: string, count: number) => {
+    const matchReplacer = (match: string) => {
         const {name, fallback} = getVariableNameAndFallback(match);
-        const stack = count > 1 ? new Set(fullStack) : fullStack;
-        if (stack.has(name)) {
-            containsUnresolvedVar = true;
-            return null;
-        }
-        stack.add(name);
-        const varValue = varValues.get(name) || fallback;
+        const varValue = varValues.get(name);
         let inserted: string | null = null;
         if (varValue) {
-            if (isVarDependant(varValue)) {
-                inserted = insertVarValues(varValue, varValues, stack);
+            if (cache.has(name)) {
+                inserted = cache.get(name)!;
+            } else if (!stack.has(name)) {
+                stack.add(name);
+                if (isVarDependant(varValue)) {
+                    inserted = insertVarValues(varValue, varValues, stack, cache, depth + 1);
+                } else {
+                    inserted = varValue;
+                }
+                stack.delete(name);
+                cache.set(name, inserted);
+            }
+        } else if (fallback) {
+            if (isVarDependant(fallback)) {
+                inserted = insertVarValues(fallback, varValues, stack, cache, depth + 1);
             } else {
-                inserted = varValue;
+                inserted = fallback;
             }
         }
         if (!inserted) {
@@ -871,7 +938,7 @@ function insertVarValues(source: string, varValues: Map<string, string>, fullSta
     };
 
     const replaced = replaceVariablesMatches(source, matchReplacer);
-    if (containsUnresolvedVar) {
+    if (containsUnresolvedVar || replaced.length > MAX_VARIABLE_SUBSTITUTIONS) {
         return null;
     }
     return replaced;

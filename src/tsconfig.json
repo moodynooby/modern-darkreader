@@ -23,6 +23,8 @@
         "jsx": "react",
         "jsxFactory": "m",
         "noEmit": true,
-        "paths": {}
+        "paths": {
+            "@plus/*": ["./stubs/*"]
+        }
     }
 }

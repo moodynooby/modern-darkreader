@@ -1,11 +1,6 @@
-type OverrideFactory<T, P extends keyof T> = (
-  native: T[P] & ((...args: any[]) => any),
-) => (this: T, ...args: Parameters<typeof native>) => ReturnType<typeof native>;
+type OverrideFactory<T, P extends keyof T> = (native: T[P] & ((...args: any[]) => any)) => (this: T, ...args: Parameters<typeof native>) => ReturnType<typeof native>;
 
-export function injectProxy(
-    enableStyleSheetsProxy: boolean,
-    enableCustomElementRegistryProxy: boolean,
-): void {
+export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElementRegistryProxy: boolean): void {
     document.dispatchEvent(new CustomEvent('__darkreader__inlineScriptsAllowed'));
 
     const cleaners: Array<() => void> = [];
@@ -15,15 +10,9 @@ export function injectProxy(
         cleaners.splice(0);
     }
 
-    function documentEventListener(
-        type: string,
-        listener: (e: CustomEvent) => void,
-        options?: AddEventListenerOptions,
-    ) {
+    function documentEventListener(type: string, listener: (e: CustomEvent) => void, options?: AddEventListenerOptions) {
         document.addEventListener(type, listener as EventListener, options);
-        cleaners.push(() =>
-            document.removeEventListener(type, listener as EventListener),
-        );
+        cleaners.push(() => document.removeEventListener(type, listener as EventListener));
     }
 
     function disableConflictingPlugins() {
@@ -36,37 +25,24 @@ export function injectProxy(
     }
 
     documentEventListener('__darkreader__cleanUp', cleanUp);
-    documentEventListener(
-        '__darkreader__disableConflictingPlugins',
-        disableConflictingPlugins,
-    );
+    documentEventListener('__darkreader__disableConflictingPlugins', disableConflictingPlugins);
 
-    function overrideProperty<T, P extends keyof T>(
-        cls: { prototype: T },
-        prop: P,
-        overrides: Record<string, OverrideFactory<T, P>>,
-    ) {
+    function overrideProperty<T, P extends keyof T>(cls: {prototype: T}, prop: P, overrides: Record<string, OverrideFactory<T, P>>) {
         const proto = cls.prototype;
         const oldDescriptor = Object.getOwnPropertyDescriptor(proto, prop);
         if (!oldDescriptor) {
             return;
         }
         const newDescriptor: PropertyDescriptor = {...oldDescriptor};
-        (Object.keys(overrides) as Array<keyof PropertyDescriptor>).forEach(
-            (key) => {
-                const factory = overrides[key];
-                newDescriptor[key] = factory(oldDescriptor[key]);
-            },
-        );
+        (Object.keys(overrides) as Array<keyof PropertyDescriptor>).forEach((key) => {
+            const factory = overrides[key];
+            newDescriptor[key] = factory(oldDescriptor[key]);
+        });
         Object.defineProperty(proto, prop, newDescriptor);
         cleaners.push(() => Object.defineProperty(proto, prop, oldDescriptor));
     }
 
-    function override<T, P extends keyof T>(
-        cls: { prototype: T },
-        prop: P,
-        factory: OverrideFactory<T, P>,
-    ) {
+    function override<T, P extends keyof T>(cls: {prototype: T}, prop: P, factory: OverrideFactory<T, P>) {
         overrideProperty(cls, prop, {value: factory});
     }
 
@@ -79,21 +55,10 @@ export function injectProxy(
     }
 
     const updateSheetEvent = new CustomEvent('__darkreader__updateSheet');
-    const adoptedSheetChangeEvent = new CustomEvent(
-        '__darkreader__adoptedStyleSheetChange',
-    );
-    const shadowDomAttachingEvent = new CustomEvent(
-        '__darkreader__shadowDomAttaching',
-        {bubbles: true},
-    );
-    const adoptedSheetOwners = new WeakMap<
-    CSSStyleSheet,
-    Set<Document | ShadowRoot>
-  >();
-    const adoptedDeclarationSheets = new WeakMap<
-    CSSStyleDeclaration,
-    CSSStyleSheet
-  >();
+    const adoptedSheetChangeEvent = new CustomEvent('__darkreader__adoptedStyleSheetChange');
+    const shadowDomAttachingEvent = new CustomEvent('__darkreader__shadowDomAttaching', {bubbles: true});
+    const adoptedSheetOwners = new WeakMap<CSSStyleSheet, Set<Document | ShadowRoot>>();
+    const adoptedDeclarationSheets = new WeakMap<CSSStyleDeclaration, CSSStyleSheet>();
 
     function onAdoptedSheetChange(sheet: CSSStyleSheet) {
         const owners = adoptedSheetOwners.get(sheet);
@@ -117,12 +82,7 @@ export function injectProxy(
 
     function reportSheetChangeAsync(sheet: CSSStyleSheet, promise: Promise<any>) {
         const {ownerNode} = sheet;
-        if (
-            ownerNode &&
-      !isDRSheet(sheet) &&
-      promise &&
-      promise instanceof Promise
-        ) {
+        if (ownerNode && !isDRSheet(sheet) && promise && promise instanceof Promise) {
             promise.then(() => ownerNode.dispatchEvent(updateSheetEvent));
         }
         if (adoptedSheetOwners.has(sheet)) {
@@ -132,175 +92,114 @@ export function injectProxy(
         }
     }
 
-    override(
-        CSSStyleSheet,
-        'addRule',
-        (native) =>
-            function (selector?: string, style?: string, index?: number) {
-                native.call(this, selector, style, index);
-                reportSheetChange(this);
-                return -1;
-            },
-    );
+    override(CSSStyleSheet, 'addRule', (native) => function (selector?: string, style?: string, index?: number) {
+        native.call(this, selector, style, index);
+        reportSheetChange(this);
+        // Should always returns -1 https://developer.mozilla.org/en-US/docs/Web/API/CSSStyleSheet/addRule#Return_value.
+        return -1;
+    });
 
-    override(
-        CSSStyleSheet,
-        'insertRule',
-        (native) =>
-            function (rule: string, index?: number) {
-                const returnValue = native.call(this, rule, index) as number;
-                reportSheetChange(this);
-                return returnValue;
-            },
-    );
+    override(CSSStyleSheet, 'insertRule', (native) => function (rule: string, index?: number) {
+        const returnValue = native.call(this, rule, index) as number;
+        reportSheetChange(this);
+        return returnValue;
+    });
 
-    override(
-        CSSStyleSheet,
-        'deleteRule',
-        (native) =>
-            function (index: number) {
-                native.call(this, index);
-                reportSheetChange(this);
-            },
-    );
+    override(CSSStyleSheet, 'deleteRule', (native) => function (index: number) {
+        native.call(this, index);
+        reportSheetChange(this);
+    });
 
-    override(
-        CSSStyleSheet,
-        'removeRule',
-        (native) =>
-            function (index?: number) {
-                native.call(this, index);
-                reportSheetChange(this);
-            },
-    );
+    override(CSSStyleSheet, 'removeRule', (native) => function (index?: number) {
+        native.call(this, index);
+        reportSheetChange(this);
+    });
 
-    override(
-        CSSStyleSheet,
-        'replace',
-        (native) =>
-            function (cssText: string) {
-                const returnValue = native.call(this, cssText);
-                reportSheetChangeAsync(this, returnValue);
-                return returnValue;
-            },
-    );
+    override(CSSStyleSheet, 'replace', (native) => function (cssText: string) {
+        const returnValue = native.call(this, cssText);
+        reportSheetChangeAsync(this, returnValue);
+        return returnValue;
+    });
 
-    override(
-        CSSStyleSheet,
-        'replaceSync',
-        (native) =>
-            function (cssText: string) {
-                native.call(this, cssText);
-                reportSheetChange(this);
-            },
-    );
+    override(CSSStyleSheet, 'replaceSync', (native) => function (cssText: string) {
+        native.call(this, cssText);
+        reportSheetChange(this);
+    });
 
-    override(
-        Element,
-        'attachShadow',
-        (native) =>
-            function (options: any) {
-                this.dispatchEvent(shadowDomAttachingEvent);
-                return native.call(this, options);
-            },
-    );
+    override(Element, 'attachShadow', (native) => function (options: any) {
+        this.dispatchEvent(shadowDomAttachingEvent);
+        return native.call(this, options);
+    });
 
-    const shouldWrapHTMLElement =
-    location.hostname === 'baidu.com' ||
-    location.hostname.endsWith('.baidu.com');
+    // Reference:
+    // https://github.com/darkreader/darkreader/issues/6480#issuecomment-897696175
+    const shouldWrapHTMLElement = location.hostname === 'baidu.com' || location.hostname.endsWith('.baidu.com');
     if (shouldWrapHTMLElement) {
-        override(
-            Element,
-            'getElementsByTagName',
-            (native) =>
-                function (tagName: string): NodeListOf<HTMLElement> {
-                    if (tagName !== 'style') {
-                        return native.call(this, tagName);
-                    }
+        override(Element, 'getElementsByTagName', (native) => function (tagName: string): NodeListOf<HTMLElement> {
+            if (tagName !== 'style') {
+                return native.call(this, tagName);
+            }
 
-                    const getCurrentElementValue = () => {
-                        const elements: NodeListOf<HTMLElement> = native.call(
-                            this,
-                            tagName,
-                        );
+            const getCurrentElementValue = () => {
+                const elements: NodeListOf<HTMLElement> = native.call(this, tagName);
 
-                        return Object.setPrototypeOf(
-                            [...elements].filter(
-                                (element: HTMLElement) => element && !isDRElement(element),
-                            ),
-                            NodeList.prototype,
-                        );
-                    };
+                return Object.setPrototypeOf([...elements].filter((element: HTMLElement) =>
+                    element && !isDRElement(element)
+                ), NodeList.prototype);
+            };
 
-                    let elements = getCurrentElementValue();
-                    const nodeListBehavior: ProxyHandler<NodeListOf<HTMLElement>> = {
-                        get: function (_: NodeListOf<HTMLElement>, property: string) {
-                            return getCurrentElementValue()[Number(property) || property];
-                        },
-                    };
-                    elements = new Proxy(elements, nodeListBehavior);
-                    return elements;
+            let elements = getCurrentElementValue();
+            const nodeListBehavior: ProxyHandler<NodeListOf<HTMLElement>> = {
+                get: function (_: NodeListOf<HTMLElement>, property: string) {
+                    return getCurrentElementValue()[property];
                 },
-        );
+            };
+            elements = new Proxy(elements, nodeListBehavior);
+            return elements;
+        });
     }
 
-    const shouldProxyChildNodes = ['brilliant.org', 'www.vy.no'].includes(
-        location.hostname,
-    );
+    // Reference:
+    // https://github.com/darkreader/darkreader/issues/10300#issuecomment-1317445632
+    const shouldProxyChildNodes = [
+        'brilliant.org',
+        'www.vy.no',
+    ].includes(location.hostname);
     if (shouldProxyChildNodes) {
         overrideProperty(Node, 'childNodes', {
-            get: (native) =>
-                function (): NodeListOf<ChildNode> {
-                    const childNodes: NodeListOf<ChildNode> = native.call(this);
-                    return Object.setPrototypeOf(
-                        [...childNodes].filter((element: ChildNode) => {
-                            return !isDRElement(element as Element);
-                        }),
-                        NodeList.prototype,
-                    );
-                },
+            get: (native) => function (): NodeListOf<ChildNode> {
+                const childNodes: NodeListOf<ChildNode> = native.call(this);
+                return Object.setPrototypeOf([...childNodes].filter((element: ChildNode) => {
+                    return !isDRElement(element as Element);
+                }), NodeList.prototype);
+            },
         });
     }
 
     function resolveCustomElement(tag: string) {
         customElements.whenDefined(tag).then(() => {
-            document.dispatchEvent(
-                new CustomEvent('__darkreader__isDefined', {detail: {tag}}),
-            );
+            document.dispatchEvent(new CustomEvent('__darkreader__isDefined', {detail: {tag}}));
         });
     }
 
-    documentEventListener(
-        '__darkreader__addUndefinedResolver',
-        (e: CustomEvent<{ tag: string }>) => resolveCustomElement(e.detail.tag),
-    );
+    documentEventListener('__darkreader__addUndefinedResolver', (e: CustomEvent<{tag: string}>) => resolveCustomElement(e.detail.tag));
 
     if (enableCustomElementRegistryProxy) {
-        override(
-            CustomElementRegistry,
-            'define',
-            (native) =>
-                function (name: string, constructor: any, options: any) {
-                    resolveCustomElement(name);
-                    native.call(this, name, constructor, options);
-                },
-        );
+        override(CustomElementRegistry, 'define', (native) => function (name: string, constructor: any, options: any) {
+            resolveCustomElement(name);
+            native.call(this, name, constructor, options);
+        });
     }
 
     let blobURLAllowed: boolean | null = null;
 
     function checkBlobURLSupport() {
         if (blobURLAllowed != null) {
-            document.dispatchEvent(
-                new CustomEvent('__darkreader__blobURLCheckResponse', {
-                    detail: {blobURLAllowed},
-                }),
-            );
+            document.dispatchEvent(new CustomEvent('__darkreader__blobURLCheckResponse', {detail: {blobURLAllowed}}));
             return;
         }
 
-        const svg =
-      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="transparent"/></svg>';
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="transparent"/></svg>';
         const bytes = new Uint8Array(svg.length);
         for (let i = 0; i < svg.length; i++) {
             bytes[i] = svg.charCodeAt(i);
@@ -320,64 +219,57 @@ export function injectProxy(
     }
 
     function sendBlobURLCheckResponse() {
-        document.dispatchEvent(
-            new CustomEvent('__darkreader__blobURLCheckResponse', {
-                detail: {blobURLAllowed},
-            }),
-        );
+        document.dispatchEvent(new CustomEvent('__darkreader__blobURLCheckResponse', {detail: {blobURLAllowed}}));
     }
 
-    documentEventListener(
-        '__darkreader__blobURLCheckRequest',
-        checkBlobURLSupport,
-    );
+    documentEventListener('__darkreader__blobURLCheckRequest', checkBlobURLSupport);
 
     if (enableStyleSheetsProxy) {
         overrideProperty(Document, 'styleSheets', {
-            get: (native) =>
-                function () {
-                    const getCurrentValue = () => {
-                        const docSheets: StyleSheetList = native.call(this);
-                        const filteredSheets = [...docSheets].filter(
-                            (styleSheet) => styleSheet.ownerNode && !isDRSheet(styleSheet),
-                        );
-                        (filteredSheets as unknown as StyleSheetList).item = (
-                            item: number,
-                        ) => filteredSheets[item];
-                        return Object.setPrototypeOf(
-                            filteredSheets,
-                            StyleSheetList.prototype,
-                        );
-                    };
+            get: (native) => function () {
+                let filteredSheetsCache: any = null;
+                let docSheets: CSSStyleSheet[] | null = null;
 
-                    let elements = getCurrentValue();
-                    const styleSheetListBehavior: ProxyHandler<StyleSheetList> = {
-                        get: function (_: StyleSheetList, property: string) {
-                            return getCurrentValue()[property];
-                        },
-                    };
-                    elements = new Proxy(elements, styleSheetListBehavior);
-                    return elements;
-                },
+                const didChange = (newSheets: StyleSheetList) => {
+                    if (!filteredSheetsCache || !docSheets || docSheets.length !== newSheets.length) {
+                        return true;
+                    }
+                    for (let i = 0; i < docSheets.length; i++) {
+                        if (docSheets[i] !== newSheets[i]) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+
+                const getCurrentValue = () => {
+                    const nativeDocSheets: StyleSheetList = native.call(this);
+                    if (!didChange(nativeDocSheets)) {
+                        return filteredSheetsCache;
+                    }
+                    docSheets = Array.from(nativeDocSheets);
+                    const filteredSheets = docSheets.filter((styleSheet) => styleSheet.ownerNode && !isDRSheet(styleSheet));
+                    (filteredSheets as unknown as StyleSheetList).item = (item: number) => filteredSheets[item];
+                    filteredSheetsCache = Object.setPrototypeOf(filteredSheets, StyleSheetList.prototype);
+                    return filteredSheetsCache;
+                };
+
+                const styleSheetListBehavior: ProxyHandler<StyleSheetList> = {
+                    get: function (_: StyleSheetList, property: string) {
+                        return getCurrentValue()[property];
+                    },
+                };
+
+                return new Proxy(getCurrentValue() as StyleSheetList, styleSheetListBehavior);
+            },
         });
     }
 
-    const adoptedSheetsSourceProxies = new WeakMap<
-    CSSStyleSheet[],
-    CSSStyleSheet[]
-  >();
-    const adoptedSheetsProxySources = new WeakMap<
-    CSSStyleSheet[],
-    CSSStyleSheet[]
-  >();
-    const adoptedSheetsChangeEvent = new CustomEvent(
-        '__darkreader__adoptedStyleSheetsChange',
-    );
+    const adoptedSheetsSourceProxies = new WeakMap<CSSStyleSheet[], CSSStyleSheet[]>();
+    const adoptedSheetsProxySources = new WeakMap<CSSStyleSheet[], CSSStyleSheet[]>();
+    const adoptedSheetsChangeEvent = new CustomEvent('__darkreader__adoptedStyleSheetsChange');
     const adoptedSheetOverrideCache = new WeakSet<CSSStyleSheet>();
-    const adoptedSheetsSnapshots = new WeakMap<
-    Document | ShadowRoot,
-    CSSStyleSheet[]
-  >();
+    const adoptedSheetsSnapshots = new WeakMap<Document | ShadowRoot, CSSStyleSheet[]>();
 
     const isDRAdoptedSheetOverride = (sheet: CSSStyleSheet) => {
         if (!sheet || !sheet.cssRules) {
@@ -386,10 +278,7 @@ export function injectProxy(
         if (adoptedSheetOverrideCache.has(sheet)) {
             return true;
         }
-        if (
-            sheet.cssRules.length > 0 &&
-      sheet.cssRules[0].cssText.startsWith('#__darkreader__adoptedOverride')
-        ) {
+        if (sheet.cssRules.length > 0 && (sheet.cssRules[0] as CSSStyleRule).selectorText?.startsWith('#__darkreader')) {
             adoptedSheetOverrideCache.add(sheet);
             return true;
         }
@@ -402,31 +291,26 @@ export function injectProxy(
 
     const onAdoptedSheetsChange = (node: Document | ShadowRoot) => {
         const prev = adoptedSheetsSnapshots.get(node);
-        const curr = (node.adoptedStyleSheets || []).filter(
-            (s) => !isDRAdoptedSheetOverride(s),
-        );
+        const curr = (node.adoptedStyleSheets || []).filter((s) => !isDRAdoptedSheetOverride(s));
         adoptedSheetsSnapshots.set(node, curr);
         if (!prev || !areArraysEqual(prev, curr)) {
             curr.forEach((sheet) => {
                 if (!adoptedSheetOwners.has(sheet)) {
                     adoptedSheetOwners.set(sheet, new Set());
                 }
-        adoptedSheetOwners.get(sheet)!.add(node);
-        for (const rule of sheet.cssRules) {
-            const declaration = (rule as CSSStyleRule).style;
-            if (declaration) {
-                adoptedDeclarationSheets.set(declaration, sheet);
-            }
-        }
+                adoptedSheetOwners.get(sheet)!.add(node);
+                for (const rule of sheet.cssRules) {
+                    const declaration = (rule as CSSStyleRule).style;
+                    if (declaration) {
+                        adoptedDeclarationSheets.set(declaration, sheet);
+                    }
+                }
             });
             node.dispatchEvent(adoptedSheetsChangeEvent);
         }
     };
 
-    const proxyAdoptedSheetsArray = (
-        node: Document | ShadowRoot,
-        source: CSSStyleSheet[],
-    ) => {
+    const proxyAdoptedSheetsArray = (node: Document | ShadowRoot, source: CSSStyleSheet[]) => {
         if (adoptedSheetsProxySources.has(source)) {
             return source;
         }
@@ -451,32 +335,24 @@ export function injectProxy(
         return proxy;
     };
 
-    [Document, ShadowRoot].forEach(
-        (ctor: { prototype: Document | ShadowRoot }) => {
-            overrideProperty(ctor, 'adoptedStyleSheets', {
-                get: (native) =>
-                    function () {
-                        const source = native.call(this) as CSSStyleSheet[];
-                        return proxyAdoptedSheetsArray(this, source);
-                    },
-                set: (native) =>
-                    function (source) {
-                        if (adoptedSheetsProxySources.has(source)) {
-                            source = adoptedSheetsProxySources.get(source);
-                        }
-                        native.call(this, source);
-                        onAdoptedSheetsChange(this);
-                    },
-            });
-        },
-    );
+    [Document, ShadowRoot].forEach((ctor: {prototype: Document | ShadowRoot}) => {
+        overrideProperty(ctor, 'adoptedStyleSheets', {
+            get: (native) => function () {
+                const source = native.call(this) as CSSStyleSheet[];
+                return proxyAdoptedSheetsArray(this, source);
+            },
+            set: (native) => function (source) {
+                if (adoptedSheetsProxySources.has(source)) {
+                    source = adoptedSheetsProxySources.get(source);
+                }
+                native.call(this, source);
+                onAdoptedSheetsChange(this);
+            },
+        });
+    });
 
-    const adoptedDeclarationChangeEvent = new CustomEvent(
-        '__darkreader__adoptedStyleDeclarationChange',
-    );
-    (
-    ['setProperty', 'removeProperty'] as Array<keyof CSSStyleDeclaration>
-    ).forEach((key) => {
+    const adoptedDeclarationChangeEvent = new CustomEvent('__darkreader__adoptedStyleDeclarationChange');
+    (['setProperty', 'removeProperty'] as Array<keyof CSSStyleDeclaration>).forEach((key) => {
         override(CSSStyleDeclaration, key, (native) => {
             return function (...args: any[]) {
                 const returnValue = native.apply(this, args);

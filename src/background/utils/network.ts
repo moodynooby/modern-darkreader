@@ -1,4 +1,4 @@
-import {loadAsDataURL, loadAsText} from '../../utils/network';
+import {countRequestFailure, hasTooManyFailures, loadAsDataURL, loadAsText} from '../../utils/network';
 import {isXMLHttpRequestSupported, isFetchSupported} from '../../utils/platform';
 import {getStringSize} from '../../utils/text';
 import {getDuration} from '../../utils/time';
@@ -206,6 +206,7 @@ export interface FetchRequestParameters {
     responseType: 'data-url' | 'text';
     mimeType?: string;
     origin?: string;
+    forceCache?: boolean;
 }
 
 export function createFileLoader(): FileLoader {
@@ -224,26 +225,34 @@ export function createFileLoader(): FileLoader {
         'text': createLimiter(),
     };
 
-    async function get({url, responseType, mimeType, origin}: FetchRequestParameters): Promise<FileLoaderResponse> {
+    async function get({url, responseType, mimeType, origin, forceCache}: FetchRequestParameters): Promise<FileLoaderResponse> {
         const cache = caches[responseType];
         const load = loaders[responseType];
         const limiter = limiters[responseType];
-        if (cache.has(url)) {
-            const data = cache.get(url)!;
+        const key = `${origin ?? ''} ${url}`;
+        if (cache.has(key)) {
+            const data = cache.get(key)!;
             return {data};
         }
 
-        if (limiter.loading(url)) {
-            return limiter.wait(url);
+        if (origin && hasTooManyFailures(origin)) {
+            return {error: new Error(`Too many failed requests for ${origin}`)};
+        }
+
+        if (limiter.loading(key)) {
+            return limiter.wait(key);
         }
 
         try {
-            const data = await load(url, mimeType, origin);
-            cache.set(url, data);
-            limiter.loaded(url, data);
+            const data = await load(url, mimeType, origin, forceCache);
+            cache.set(key, data);
+            limiter.loaded(key, data);
             return {data};
         } catch (error: any) {
-            limiter.failed(url, error);
+            limiter.failed(key, error);
+            if (origin) {
+                countRequestFailure(origin);
+            }
             return {error};
         }
     }

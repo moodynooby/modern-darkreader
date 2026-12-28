@@ -15,6 +15,11 @@ import {bgFetch} from './network';
 import {createStyleSheetModifier} from './stylesheet-modifier';
 import {createSheetWatcher} from './watch/sheet-changes';
 
+import {prepareExtendedOverrideSheet, removeExtendedOverrideSheet} from '@plus/dynamic/inject';
+
+declare const __FIREFOX_MV2__: boolean;
+declare const __PLUS__: boolean;
+
 declare global {
     interface Document {
         adoptedStyleSheets: CSSStyleSheet[];
@@ -26,9 +31,9 @@ declare global {
 
 export type StyleElement = HTMLLinkElement | HTMLStyleElement;
 
-export type detailsArgument = { secondRound: boolean };
+export type detailsArgument = {secondRound: boolean};
 export interface StyleManager {
-    details(options: detailsArgument): { rules: CSSRuleList } | null;
+    details(options: detailsArgument): {rules: CSSRuleList} | null;
     render(theme: Theme, ignoreImageAnalysis: string[]): void;
     pause(): void;
     destroy(): void;
@@ -44,20 +49,24 @@ export function setIgnoredCSSURLs(patterns: string[]): void {
     ignoredCSSURLPatterns = patterns || [];
 }
 
+// shouldIgnoreCSSURL checks if a stylesheet URL matches any ignored pattern
 function shouldIgnoreCSSURL(url: string): boolean {
     if (!url || ignoredCSSURLPatterns.length === 0) {
         return false;
     }
     for (const pattern of ignoredCSSURLPatterns) {
         if (pattern.startsWith('^')) {
+            // Prefix match
             if (url.startsWith(pattern.slice(1))) {
                 return true;
             }
         } else if (pattern.endsWith('$')) {
+            // Suffix match
             if (url.endsWith(pattern.slice(0, -1))) {
                 return true;
             }
         } else if (url.includes(pattern)) {
+            // Contains match
             return true;
         }
     }
@@ -79,7 +88,7 @@ export function shouldManageStyle(element: Node | null): boolean {
                 element instanceof HTMLLinkElement &&
                 Boolean(element.rel) &&
                 element.rel.toLowerCase().includes('stylesheet') &&
-                Boolean(element.href) &&
+                Boolean(element.getAttribute('href')?.trim()) &&
                 !element.disabled &&
                 (isFirefox ? !element.href.startsWith('moz-extension://') : true) &&
                 !shouldIgnoreCSSURL(element.href)
@@ -122,7 +131,7 @@ export function cleanLoadingLinks(): void {
     rejectorsForLoadingLinks.clear();
 }
 
-export function manageStyle(element: StyleElement, {update, loadingStart, loadingEnd}: { update: () => void; loadingStart: () => void; loadingEnd: () => void }): StyleManager {
+export function manageStyle(element: StyleElement, {update, loadingStart, loadingEnd}: {update: () => void; loadingStart: () => void; loadingEnd: () => void}): StyleManager {
     const inMode = getStyleInjectionMode();
 
     let syncStyle: HTMLStyleElement | SVGStyleElement | null = null;
@@ -136,7 +145,6 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
         syncStyle = prevStyles.find((el) => el.matches('.darkreader--sync') && !syncStyleSet.has(el)) || null;
     }
 
-    const corsCopyPositionWatcher: ReturnType<typeof watchForNodePosition> | null = null;
     let syncStylePositionWatcher: ReturnType<typeof watchForNodePosition> | null = null;
 
     let cancelAsyncOperations = false;
@@ -147,6 +155,8 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     const observer = new MutationObserver((mutations) => {
         if (mutations.some((m) => m.type === 'characterData') && containsCSSImport()) {
+            // Sometimes when <style> element text is too long, it
+            // may still be loading and contain @import later.
             const cssText = (element.textContent ?? '').trim();
             createOrUpdateCORSCopy(cssText, location.href).then(update);
         } else {
@@ -163,6 +173,10 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
         return cssText.match(cssImportRegex);
     }
 
+    // It loops trough the cssRules and check for CSSImportRule and their `href`.
+    // If the `href` isn't local and doesn't start with the same-origin.
+    // We can be ensure that's a cross-origin import
+    // And should add a cors-sheet to this element.
     function hasImports(cssRules: CSSRuleList | null, checkCrossOrigin: boolean) {
         let result = false;
         if (cssRules) {
@@ -265,6 +279,8 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
                     await linkLoading(element, loadingLinkId);
                 } catch (err) {
                     // NOTE: Some @import resources can fail,
+                    // but the style sheet can still be valid.
+                    // There's no way to get the actual error.
                     logWarn(err);
                     wasLoadingError = true;
                 }
@@ -274,6 +290,8 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
                 [cssRules, accessError] = getRulesOrError();
                 if (accessError) {
+                    // CORS error, cssRules are not accessible
+                    // for cross-origin resources
                     logWarn(accessError);
                 }
             }
@@ -311,6 +329,8 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     async function createOrUpdateCORSCopy(cssText: string, cssBasePath: string) {
         if (cssText) {
+            // Sometimes cross-origin stylesheets are protected from direct access
+            // so need to load CSS text and insert it into style element
             try {
                 const fullCSSText = await replaceCSSImports(cssText, cssBasePath);
                 if (corsCopies.has(element)) {
@@ -332,6 +352,11 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     function details(options: detailsArgument) {
         const rules = getRulesSync();
         if (!rules) {
+            // secondRound is only true after it's
+            // has gone trough `details()` & `getRulesAsync` already
+            // So that means that `getRulesSync` shouldn't fail.
+            // However as a fail-safe to prevent loops, we should
+            // return null here and not continue to `getRulesAsync`
             if (options.secondRound) {
                 logWarn('Detected dead-lock at details(), returning early to prevent it.');
                 return null;
@@ -377,6 +402,10 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
         }
 
         function prepareOverridesSheet(): CSSStyleSheet {
+            if (__PLUS__) {
+                return prepareExtendedOverrideSheet(element);
+            }
+
             if (!syncStyle) {
                 createSyncStyle();
             }
@@ -384,6 +413,11 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
             syncStylePositionWatcher && syncStylePositionWatcher.stop();
             insertStyle();
 
+            // Firefox issue: Some websites get CSP warning,
+            // when `textContent` is not set (e.g. pypi.org).
+            // But for other websites (e.g. facebook.com)
+            // some images disappear when `textContent`
+            // is initially set to an empty string.
             if (syncStyle!.sheet == null) {
                 syncStyle!.textContent = '';
             }
@@ -415,8 +449,11 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
                 force,
                 isAsyncCancelled,
             });
-            isOverrideEmpty = !syncStyle!.sheet || syncStyle!.sheet!.cssRules.length === 0;
+            isOverrideEmpty = __PLUS__ ? false : (!syncStyle!.sheet || syncStyle!.sheet!.cssRules.length === 0);
             if (sheetModifier.shouldRebuildStyle()) {
+                // "update" function schedules rebuilding the style
+                // ideally to wait for link loading, because some sites put links any time,
+                // but it can be complicated, so waiting for document completion can do the trick
                 addReadyStateCompleteListener(() => update());
             }
         }
@@ -436,10 +473,14 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     }
 
     // NOTE: In Firefox, when link is loading,
+    // `sheet` property is not null,
+    // but `cssRules` access error is thrown
     function isStillLoadingError(error: Error) {
         return error && error.message && error.message.includes('loading');
     }
 
+    // Seems like Firefox bug: silent exception is produced
+    // without any notice, when accessing <style> CSS rules
     function safeGetSheetRules() {
         const [cssRules, err] = getRulesOrError();
         if (err) {
@@ -454,7 +495,6 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     function pause() {
         observer.disconnect();
         cancelAsyncOperations = true;
-        corsCopyPositionWatcher && corsCopyPositionWatcher.stop();
         syncStylePositionWatcher && syncStylePositionWatcher.stop();
         sheetChangeWatcher.stop();
     }
@@ -468,6 +508,9 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
             const reject = rejectorsForLoadingLinks.get(loadingLinkId);
             rejectorsForLoadingLinks.delete(loadingLinkId);
             reject && reject();
+        }
+        if (__PLUS__) {
+            removeExtendedOverrideSheet(element);
         }
     }
 
@@ -494,7 +537,6 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
         logWarn('Restore style', syncStyle, element);
         insertStyle();
-        corsCopyPositionWatcher && corsCopyPositionWatcher.skip();
         syncStylePositionWatcher && syncStylePositionWatcher.skip();
         if (!isOverrideEmpty) {
             forceRenderStyle = true;
@@ -544,6 +586,8 @@ async function linkLoading(link: HTMLLinkElement, loadingId: number) {
 }
 
 function getCSSImportURL(importDeclaration: string) {
+    // substring(7) is used to remove `@import` from the string.
+    // And then use .trim() to remove the possible whitespaces.
     return getCSSURLValue(importDeclaration.substring(7).trim().replace(/;$/, '').replace(/screen$/, ''));
 }
 
@@ -560,23 +604,35 @@ async function loadText(url: string) {
     const parsedURL = new URL(url);
     let text: string;
     if (parsedURL.origin === location.origin) {
-        text = await loadAsText(url, 'text/css', location.origin);
+        const forceCache = !chrome?.extension?.inIncognitoContext;
+        text = await loadAsText(url, 'text/css', location.origin, forceCache);
     } else {
         text = await bgFetch({url, responseType: 'text', mimeType: 'text/css', origin: location.origin});
     }
-    if (parsedURL.origin === location.origin) {
+    if (!__FIREFOX_MV2__ && parsedURL.origin === location.origin) {
         writeCSSFetchCache(url, text);
     }
     return text;
 }
 
-async function replaceCSSImports(cssText: string, basePath: string, cache = new Map<string, string>()) {
+const MAX_CSS_IMPORT_DEPTH = 32;
+
+async function replaceCSSImports(
+    cssText: string,
+    basePath: string,
+    cache = new Map<string, string>(),
+    depth = 0
+) {
+    if (depth > MAX_CSS_IMPORT_DEPTH) {
+        return '';
+    }
+
     cssText = removeCSSComments(cssText);
     cssText = replaceCSSFontFace(cssText);
     cssText = replaceCSSRelativeURLsWithAbsolute(cssText, basePath);
 
     const importMatches = getMatchesWithOffsets(cssImportRegex, cssText);
-    let prev: { text: string; offset: number } | null = null;
+    let prev: {text: string; offset: number} | null = null;
     let shouldIgnoreImportsInBetween = false;
     let diff = 0;
     for (const match of importMatches) {
@@ -602,7 +658,12 @@ async function replaceCSSImports(cssText: string, basePath: string, cache = new 
                 try {
                     importedCSS = await loadText(absoluteURL);
                     cache.set(absoluteURL, importedCSS);
-                    importedCSS = await replaceCSSImports(importedCSS, getCSSBaseBath(absoluteURL), cache);
+                    importedCSS = await replaceCSSImports(
+                        importedCSS,
+                        getCSSBaseBath(absoluteURL),
+                        cache,
+                        depth + 1
+                    );
                 } catch (err) {
                     logWarn(err);
                     importedCSS = '';

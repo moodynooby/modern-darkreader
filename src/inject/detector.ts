@@ -10,6 +10,15 @@ function hasBuiltInDarkTheme() {
         return true;
     }
 
+    let bodyLightness: number | null = null;
+    const getBodyLightness = () => {
+        if (bodyLightness != null) {
+            return bodyLightness;
+        }
+        bodyLightness = getRootOrBodyLightness(rootStyle);
+        return bodyLightness;
+    };
+
     const CELL_SIZE = 256;
     const MAX_ROW_COUNT = 4;
     const winWidth = innerWidth;
@@ -39,7 +48,7 @@ function hasBuiltInDarkTheme() {
                 if (bgLightness > 0.6) {
                     return false;
                 }
-            } else {
+            } else if (getBodyLightness() < 0 || getBodyLightness() >= 0.5) {
                 const textColor = parseColorWithCache(style.color);
                 if (!textColor) {
                     return false;
@@ -52,36 +61,43 @@ function hasBuiltInDarkTheme() {
         }
     }
 
+    return getBodyLightness() >= 0 && getBodyLightness() < 0.5;
+}
+
+function getRootOrBodyLightness(rootStyle: CSSStyleDeclaration): number {
     const rootColor = parseColorWithCache(rootStyle.backgroundColor);
     if (!rootColor) {
-        return false;
+        return -1;
     }
 
     const bodyColor = document.body ? parseColorWithCache(getComputedStyle(document.body).backgroundColor) : {r: 0, g: 0, b: 0, a: 0};
     if (!bodyColor) {
-        return false;
+        return -1;
     }
 
     if (rootColor.a === 0 && bodyColor.a === 0) {
         const rootTextColor = parseColorWithCache(rootStyle.color);
         if (rootTextColor) {
             const textLightness = getSRGBLightness(rootTextColor.r, rootTextColor.g, rootTextColor.b);
-            return textLightness > 0.5;
+            return textLightness > 0.5 ? 0 : 1;
         }
+        return -1;
     }
 
     const rootLightness = (1 - rootColor.a!) + rootColor.a! * getSRGBLightness(rootColor.r, rootColor.g, rootColor.b);
     const finalLightness = (1 - bodyColor.a!) * rootLightness + bodyColor.a! * getSRGBLightness(bodyColor.r, bodyColor.g, bodyColor.b);
-
-    return finalLightness < 0.5;
+    return finalLightness;
 }
 
-function runCheck(callback: (hasDarkTheme: boolean) => void) {
+function getDeclaredDarkTheme(): boolean | null {
     const colorSchemeMeta = document.querySelector(COLOR_SCHEME_META_SELECTOR) as HTMLMetaElement;
     if (colorSchemeMeta) {
-        const isMetaDark = colorSchemeMeta.content === 'dark' || (colorSchemeMeta.content.includes('dark') && isSystemDarkModeEnabled());
-        callback(isMetaDark);
-        return;
+        const content = colorSchemeMeta.content.toLocaleLowerCase();
+        const isStrictlyDark = content === 'dark' || content === 'only dark';
+        const isStrictlyLight = content === 'light' || content === 'only light';
+        if (isStrictlyDark || isStrictlyLight) {
+            return isStrictlyDark;
+        }
     }
 
     if (
@@ -89,7 +105,15 @@ function runCheck(callback: (hasDarkTheme: boolean) => void) {
         document.body?.classList.contains('dark') ||
         document.documentElement.dataset.theme?.toLocaleLowerCase() === 'dark'
     ) {
-        callback(true);
+        return true;
+    }
+    return null;
+}
+
+function runCheck(callback: (hasDarkTheme: boolean) => void) {
+    const declared = getDeclaredDarkTheme();
+    if (declared != null) {
+        callback(declared);
         return;
     }
 
@@ -126,10 +150,15 @@ let observer: MutationObserver | null;
 let readyStateListener: (() => void) | null;
 
 function canCheckForStyle() {
+    // A declared theme is read from markup, never layout: Firefox paints the page
+    // unstyled when layout is forced before its stylesheets load
+    if (document.body && getDeclaredDarkTheme() != null) {
+        return true;
+    }
     if (!(
         document.body &&
-        document.body.scrollHeight > 0 &&
-        document.body.clientHeight > 0 &&
+        document.body.scrollHeight >= 32 &&
+        document.body.clientHeight >= 32 &&
         document.body.childElementCount > 0 &&
         hasSomeStyle()
     )) {
