@@ -34,7 +34,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ inputs.node_version }}
-          cache: npm
 
       - name: Configure git
         run: |
@@ -51,7 +50,7 @@ jobs:
         run: git push --follow-tags
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install --no-package-lock
 
       - name: Build the extension
         run: npm run release
@@ -61,11 +60,11 @@ jobs:
         with:
           tag_name: ${{ steps.bump.outputs.new_version }}
           files: |
-            build/release/darkreader-*
+            build/release/dr-*
           generate_release_notes: true
 
       - name: Upload built artifact
         uses: actions/upload-artifact@v4
         with:
-          path: build/release/darkreader-*
+          path: build/release/dr-*
           retention-days: 90

@@ -15,6 +15,9 @@ on:
         required: true
         default: '22.x'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,10 +29,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ inputs.node_version || '22.x' }}
-          cache: npm
 
       - name: Install npm dependencies
-        run: npm ci
+        run: npm install --no-package-lock
 
       - name: Build the extension
         run: npm run release
@@ -39,11 +41,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
-            build/release/darkreader-*
+            build/release/dr-*
             CHANGELOG.md
 
       - name: Upload built artifact
         uses: actions/upload-artifact@v4
         with:
-          path: build/release/darkreader-*
+          path: build/release/dr-*
           retention-days: ${{ inputs.retention_days }}
